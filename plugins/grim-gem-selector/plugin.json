@@ -1,0 +1,11 @@
+{
+  "name": "BetterUI - Grim Gem and Portal",
+  "version": "1.0.0",
+  "contactEmailAddress": "support@hitmedia.com.au",
+  "requiredDependencies": { "rsprite": 6486459 },
+  "optionalDependencies": { "prettyui": 6398181 },
+  "requiredPermissions": [],
+  "optionalPermissions": [],
+  "hasSettingsIcon": true,
+  "hasRibbonIcon": true
+}

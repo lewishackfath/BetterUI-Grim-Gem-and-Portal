@@ -1,0 +1,24 @@
+# Local development, chat context and old builds
+/.local/
+/.codex/
+/.agents/
+AGENTS.md
+.archive/
+captures/
+
+# Keep development files private if recreated at their previous paths
+/tests/
+/docs/
+/artwork/
+README.md
+!/README.md
+/submission/*.md
+
+# Build output, diagnostics and caches
+dist/
+*.zip
+*.ips
+*.log
+.DS_Store
+__pycache__/
+*.pyc

@@ -9,6 +9,8 @@ local names = {
     ["Seiryu, the Azure Serpent"] = "Seiryu the Azure Serpent",
 }
 
+-- Only assignment history is character-specific. The other picker settings
+-- use shared keys. Wait for a display name before reading or saving history.
 local function characterKey()
     if not Player or not Player.IsAvailable() then return end
     local player = Player.GetEntity()
@@ -49,6 +51,8 @@ function Assignment.new(db)
         return true
     end
 
+    -- Sample on periodic logic ticks while Pick a Task is fully closed.
+    -- Opening it, losing the target or switching characters breaks the streak.
     function self:observe(closed)
         if not closed or not load() then self.pending = nil; return end
         local ok, name = pcall(activeTask)

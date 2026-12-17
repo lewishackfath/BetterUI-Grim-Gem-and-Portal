@@ -78,6 +78,8 @@ local function fitGuide(api, changes, tag, moving)
     end
 end
 
+-- Only adjust the two drag guides while the shared HUD modal owns the drag.
+-- The first frame after release restores both guides.
 function Drag.draw(api, ids, changes, constrain)
     if not var or not config or not ids.Component then return end
     local node = draggedFrame(api)

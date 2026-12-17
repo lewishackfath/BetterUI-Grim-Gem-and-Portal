@@ -49,6 +49,7 @@ return {
     ["TzTok-Jad"] = { "AIF_BOSS_SLAYER_JAD", 250, 235, 2745, 2000, 260 },
     ["Vindicta & Gorvek"] = { "AIF_BOSS_SLAYER_VINDICTA", 1116, 871, 22459, 850, 175 },
     ["Vorago"] = { "AIF_BOSS_SLAYER_VORAGO", 250, 235, 17182, 3200, 500 },
+    ["Beastmaster Durzag"] = { "AIF_BOSS_SLAYER_DURZAG", 250, 235, 21335, 2000, 0, portalOnly = true },
     ["Zamorak, Lord of Chaos"] = { "AIF_BOSS_SLAYER_EGWD_ZAMORAK_BOSS", 795, 800, 23762, 3000, 600 },
     ["Zemouregal & Vorkath"] = { "AIF_BOSS_SLAYER_ZEMO_VORKATH", 250, 235, 30690, 2500, 200 },
 }

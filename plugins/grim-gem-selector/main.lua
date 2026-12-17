@@ -1,5 +1,5 @@
 -- BetterUI - Grim Gem and Portal. This module owns the two live pickers,
--- the sidebar and the settings preview. Both panels share preference state.
+-- the sidebar and the settings cog. Both panels share preference state.
 -- Only RuneScape's own 2D controls handle a choice.
 -- No game actions, input emulation, HTTP, or chat access.
 local Reader = require("reader")
@@ -7,7 +7,10 @@ local Portal = require("portal")
 local View = require("view")
 local Icons = require("icons")
 local Assignment = require("assignment")
+local TaskOptions = require("task_options")
+local PortalOptions = require("portal_options")
 local Log = require("diagnostics")
+Log.configure(PersistentDB)
 
 -- The eye can outlive a lookup of the header that owns it. Keep finder
 -- descendants in a different range from PrettyUI's low-numbered widget IDs.
@@ -31,6 +34,8 @@ local function pickerChild(api, native, parent, host)
     error("No free picker component IDs", 0)
 end
 
+-- Wrap widget creation only. All component lookups and event handling
+-- continue to use the client API.
 local function drawingAPI(api)
     if not api then return end
     local drawing = {}
@@ -39,7 +44,7 @@ local function drawingAPI(api)
     -- A source table identifies a picker header. False marks another
     -- plugin-owned parent. Nil means the client must allocate a root.
     local owners = setmetatable({}, {__mode = "k"})
-    for _, name in ipairs({"Layer", "Canvas", "Text", "Check", "Button", "InputField", "Rectangle", "Sprite", "Model"}) do
+    for _, name in ipairs({"Layer", "Canvas", "Text", "Check", "Button", "InputField", "Rectangle", "Sprite", "Model", "List"}) do
         local native = api[name]
         drawing[name] = {new = function(parent)
             local host, node = owners[parent]
@@ -63,8 +68,10 @@ local function drawingAPI(api)
     return setmetatable(drawing, {__index = api})
 end
 local drawing = drawingAPI(ui)
-local icons = Icons.new(rsprite)
+local icons = Icons.new(rsprite, id)
 local assignment = Assignment and Assignment.new(PersistentDB)
+local taskOptions = TaskOptions.new(PersistentDB)
+local portalOptions = PortalOptions.new(PersistentDB)
 local views = {}
 local elapsed = 0
 
@@ -77,8 +84,9 @@ local function picker(source, key, label, history)
     local ok, saved = pcall(function() return PersistentDB:GetBool(key) end)
     if not ok then Log.warn(key .. ".read", "Could not read " .. label .. " preference. Using the default.") end
     return {
-        source = source, key = key, label = label, enabled = not ok or saved ~= false,
-        window = TaskWindow.new(drawing, id, source, icons, prettyui, PersistentDB, history),
+        key = key, label = label, enabled = not ok or saved ~= false,
+        window = TaskWindow.new(drawing, id, source, icons, prettyui, PersistentDB, history,
+            source == Reader and taskOptions or nil, source == Portal and portalOptions or nil),
     }
 end
 local gem = picker(Reader, "gemEnabled", "Grim Gem", assignment)
@@ -86,62 +94,52 @@ local portal = picker(Portal, "portalEnabled", "War's Portal Attunement")
 portal.shortLabel = "War's Portal"
 local pickers = {gem, portal}
 
--- Both dialogs use the same main modal. Release a closing window and its
--- resize callbacks before the other can take over that frame. Only periodic
--- logic samples count towards confirming an assignment. Opening settings
--- or typing in the preview must never count as a second observation.
-local function readPreview(refresh, observe)
+-- Refresh the shared modal once. Only periodic samples can confirm a
+-- previous assignment. The two settings panels only need task names.
+local function refreshPickers(observe)
     local current, snapshot
     for _, item in ipairs(pickers) do
         if item.enabled then
-            local data = item.source.read(ui)
+            local data = item.window.read()
             if observe and item == gem and assignment then
                 assignment:observe(data.status == "closed" and not data.hidden)
             end
             if data.status == "closed" then
-                if refresh then item.window:update(data) end
+                item.window:update(data)
             elseif not current or (snapshot.status ~= "ready" and data.status == "ready") then
                 current, snapshot = item, data
             end
         end
     end
-    if not current then
-        local status = "disabled"
-        if gem.enabled then status = portal.enabled and "closed" or "gemOnly"
-        elseif portal.enabled then status = "portalOnly" end
-        return {status = status, entries = {}}
-    end
-    if refresh then current.window:update(snapshot) end
-    return snapshot, current.window
+    if current then current.window:update(snapshot) end
+    if current == gem and snapshot.status == "ready" then return snapshot end
+    return {status="closed", entries={}}
 end
 
 local function closePanel(name)
     local view = views[name]
     views[name] = nil
     if not view then return end
+    view:closeManager()
     view:destroy()
     if view.changes then Frames.restore(view.changes) end
 end
 
-local function refreshPanel(name, view, snapshot, window)
+-- A hidden Hub panel can be shown again without a new ready event.
+-- Release its popup and frame adjustments while keeping the panel reusable.
+local function refreshPanel(name, view, snapshot)
     if view.failed then closePanel(name); return end
     if view.parent.visibleGlobal ~= true then
-        if view.eye then view.eye:hideHint() end
+        view:closeManager()
         if view.changes then Frames.restore(view.changes) end
         view.changes, view.measured = nil, false
         return
     end
     view:syncSettings()
-    if name == "content" then
-        view:layout()
-        return
-    end
-    if Frames and not view.measured and view.parent.width > 0 and view.parent.height > 0 then
+    if name == "settings" and Frames and not view.measured and view.parent.width > 0 and view.parent.height > 0 then
         view.measured = true
         view.changes = Frames.fit(ui, view.parent)
     end
-    view.window = window
-    if window then view:syncEye(window:mode()) else view:syncEye(false, false) end
     view:update(snapshot)
 end
 
@@ -151,9 +149,9 @@ local function panelError(name, err)
 end
 
 local function refreshPanels(observe)
-    local snapshot, window = readPreview(true, observe)
+    local snapshot = refreshPickers(observe)
     for name, view in pairs(views) do
-        local ok, err = pcall(refreshPanel, name, view, snapshot, window)
+        local ok, err = pcall(refreshPanel, name, view, snapshot)
         if not ok then panelError(name, err) end
     end
 end
@@ -192,20 +190,23 @@ end
 local function openPanel(name, event)
     closePanel(name)
     local ok, err = pcall(function()
-        local view
         local controls = {
             name = name, sidebar = name == "content",
-            eye = function(parent)
-                return gem.window:eye(parent, nil, function()
-                    if view.window then view.window:toggle() end
-                end)
-            end,
+            portalOptions = portalOptions,
             settings = pickers,
+            managerOptions = taskOptions,
             setEnabled = requestEnabled,
+            closeManagers = function()
+                for _, other in pairs(views) do other:closeManager() end
+            end,
         }
-        view = View.new(drawing, id, event.component, readPreview, icons, controls)
+        local view = View.new(drawing, id, event.component, nil, nil, controls)
         views[name] = view
-        if name == "settings" then refreshPanel(name, view, readPreview(true)) end
+        if name == "settings" then
+            refreshPanel(name, view, refreshPickers(false))
+        else
+            refreshPanel(name, view, {status="closed", entries={}})
+        end
     end)
     if not ok then panelError(name, err) end
 end
@@ -214,9 +215,9 @@ end
 -- overlay first so it cannot restore the new owner's expanded frame.
 local function draw()
     local first, second = gem, portal
-    if portal.window:mode() then first, second = portal, gem end
+    if portal.window:isActive() then first, second = portal, gem end
     if first.enabled then first.window:draw() end
-    if second.enabled and not first.window:mode() then second.window:draw() end
+    if second.enabled and not first.window:isActive() then second.window:draw() end
 end
 
 Event.ContentLayerReady.Subscribe("grim-gem-content", function(event) openPanel("content", event) end)
@@ -251,9 +252,12 @@ Event.Logic.Subscribe("grim-gem-refresh", function(event)
     if elapsed >= 10 then
         elapsed = 0
         refreshPanels(true)
-    elseif changed then
+    elseif changed or portalOptions.dirty or taskOptions.dirty or (views.settings and views.settings.pendingTask)
+        or (views.content and views.content.pendingTask) then
         refreshPanels()
     end
+    taskOptions:flush()
+    portalOptions:flush()
     Log.flush(PersistentDB)
 end)
 
@@ -261,10 +265,14 @@ if Event.Draw then
     Event.Draw.Subscribe("grim-gem-layout", draw)
 end
 
+-- Restore live controls before the final writes so a failed save cannot
+-- leave a picker or the shared modal in its expanded layout.
 function PluginShutdown()
     closePanel("content")
     closePanel("settings")
     for _, item in ipairs(pickers) do item.window:shutdown() end
+    taskOptions:flush()
+    portalOptions:flush()
     Log.flush(PersistentDB)
 end
 

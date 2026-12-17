@@ -1,8 +1,10 @@
 -- One instance per dialog. The game owns the title bar, X and row actions.
 -- active lives for one opening. choice survives close and reload. A
--- temporary compact fallback never changes the user's saved preference.
+-- temporary list fallback never changes the user's saved preference.
 local View = require("view")
 local Model = require("model")
+local List = require("task_list")
+local Sort = require("sort_order")
 local Frames = require("frames")
 local Log = require("diagnostics")
 local TaskWindow = {}
@@ -30,7 +32,7 @@ local function mark(api, state, snapshot, preview, restored, hosts)
     -- Resolve positions again after restoring the frame. The full-width
     -- list has a different scroll range and different row positions.
     if not Model.sameTasks(snapshot, restored) then return end
-    local _, _, viewport = hosts(api)
+    local _, _, viewport = hosts()
     if not viewport then return end
     local entry
     for _, row in ipairs(restored.entries) do
@@ -86,9 +88,6 @@ local function hoverHint(api, ids, parent, x, y, width)
     -- An unavailable hint must never disable the underlying button.
     if not ok then destroy(root); root = nil end
     local hint = {layer = root}
-    function hint:place(left, top)
-        if root then root:SetPos(left, top) end
-    end
     function hint:show(caption)
         if not root then return end
         text.content = caption
@@ -117,16 +116,16 @@ local function eyeButton(api, ids, parent, pretty, click, live)
     layer:SetSize(22, 22)
     layer.enabled, layer.clickthrough = true, false
     layer:MoveToFront()
-    local hint = hoverHint(api, ids, parent, 8, live and 31 or 40, 132)
+    local hint = hoverHint(api, ids, parent, 8, 31, 132)
     eye.hintLayer = hint.layer
     local function bindHover(target)
         target:Subscribe(api.Hook.ONMOUSEOVER, "grim-gem-eye-hint", function()
-            if eye.disposed or (live and not live()) then return end
-            hint:show(eye.standard and "Show boss grid" or "Show standard list")
+            if eye.disposed or not live() then return end
+            hint:show(eye.standard and "Gallery view" or "List view")
             return true
         end)
         target:Subscribe(api.Hook.ONMOUSELEAVE, "grim-gem-eye-hint", function()
-            if eye.disposed or (live and not live()) then return end
+            if eye.disposed or not live() then return end
             hint:hide()
             return true
         end)
@@ -156,11 +155,6 @@ local function eyeButton(api, ids, parent, pretty, click, live)
         fallback()
     end
 
-    function eye:place(left, top)
-        layer:SetPos(left, top)
-        hint:place(left, top + 28)
-    end
-    function eye:hideHint() hint:hide() end
     function eye:raise()
         layer:MoveToFront()
         hint:raise()
@@ -195,87 +189,24 @@ local function eyeButton(api, ids, parent, pretty, click, live)
     return eye
 end
 
--- Two opposing gold arrows indicate the action. Keep the hit area off
--- the title text so the rest of the native title bar stays draggable.
-local function sizeButton(api, ids, header, click, live)
-    local layer = api.Layer.new(header)
-    local button = {layer = layer}
-    layer:SetPos(36, 5)
-    layer:SetSize(22, 22)
-    layer.enabled, layer.clickthrough = true, false
-    layer:MoveToFront()
-    local canvas = api.Canvas.new(layer)
-    canvas:SetSize(22, 22)
-    canvas.clickthrough = true
-    local hint = hoverHint(api, ids, header, 36, 31, 112)
-    button.hintLayer = hint.layer
-    local function draw()
-        if button.disposed then return end
-        if button.hovered then
-            hint:show(button.large and "Make smaller" or "Make larger")
-        else
-            hint:hide()
-        end
-        canvas:Clear()
-        local colour = button.hovered and 0xFFF1B9FF or 0xEAC16AFF
-        if button.hovered then canvas:AddRectangle(0, 0, 22, 22, 0x6D552EDD) end
-        for _, sign in ipairs({-1, 1}) do
-            local tip = sign * (button.large and 2 or 8)
-            local arm = sign * (button.large and 5 or -5)
-            local x, y = 11 + tip, 11 - tip
-            canvas:AddLine(x, y, x + arm, y, 2, colour)
-            canvas:AddLine(x, y, x, y - arm, 2, colour)
-            canvas:AddLine(x, y, x + arm, y - arm, 2, colour)
-        end
-    end
-    function button:update(large, standard)
-        layer.hidden = standard
-        if self.large == large and not (standard and self.hovered) then return end
-        if standard then self.hovered = false end
-        self.large = large
-        draw()
-    end
-    function button:destroy(detached, hintDetached)
-        self.disposed = true
-        if not hintDetached then hint:destroy() end
-        if detached then return end
-        destroy(layer)
-    end
-    function button:raise()
-        layer:MoveToFront()
-        hint:raise()
-    end
-    local function hover(over)
-        if button.disposed or not live() then return end
-        button.hovered = over
-        draw()
-    end
-    layer:Subscribe(api.Hook.ONMOUSEOVER, "grim-gem-size", function() hover(true) end)
-    layer:Subscribe(api.Hook.ONMOUSELEAVE, "grim-gem-size", function() hover(false) end)
-    layer:Subscribe(api.Hook.ONCLICK, "grim-gem-size", click)
-    return button
-end
-
--- The eye and the arrows are independent. Remember the last grid size even
--- while the standard list is preferred. Never store searches or boss names.
+-- Read the view flag alone. Older saves may have a retired size flag.
 local function loadView(db, key)
     local ok, value = pcall(function() return db:GetStructuredData(key) end)
     if not ok then Log.warn(key .. ".load", "Could not read the saved view. Using the default.") end
-    if ok and type(value) == "table" and type(value.standard) == "boolean"
-        and type(value.compact) == "boolean" then
-        return {standard = value.standard, compact = value.compact}
-    end
-    return {standard = false, compact = false}
+    return {standard = ok and type(value) == "table" and value.standard == true}
 end
 
-function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
+function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOptions, portalOptions)
     local self = {}
     -- A failure suspends mounting until close. A repeated mismatch produces
-    -- a warning. Compact mode can also be forced for just this opening.
-    local active, failed, pendingIssue, compact
+    -- a warning. A failed expansion only affects this opening.
+    local active, failed, pendingIssue
+    local listOnly = false
     local choice = loadView(db, source.viewKey)
-    local hosts = source.hosts
-    local function readSource() return source.read(api) end
+    local preferences = taskOptions or portalOptions
+    local function hosts() return source.hosts(api,active and active.inset) end
+    local function readSource() return source.read(api, active and active.list) end
+    self.read = readSource
 
     -- Native scripts can rebuild the same interface in place. Old handles
     -- can still report visibleGlobal, and even the IDs may have been reused.
@@ -301,10 +232,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
         watch("title", title(), title)
         child("eye", state.eye.layer)
         child("eyeHint", state.eye.hintLayer)
-        if state.sizeButton then
-            child("size", state.sizeButton.layer)
-            child("sizeHint", state.sizeButton.hintLayer)
-        end
+        child("sort", state.sortButton)
         if state.view then child("grid", state.view.panel) end
         state.checks = checks
     end
@@ -325,14 +253,15 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
     local function present(state)
         if not state.standard then
             state.view.panel:MoveToFront()
-            if state.sizeButton then state.sizeButton:raise() end
+        elseif state.sortButton then
+            state.sortButton:MoveToFront()
         end
         state.eye:raise()
     end
 
-    local function remember(standard, small)
-        if choice.standard == standard and choice.compact == small then return end
-        choice = {standard = standard, compact = small}
+    local function remember(standard)
+        if choice.standard == standard then return end
+        choice = {standard = standard}
         local ok, saved = pcall(function() return db:SetStructuredData(source.viewKey, choice) end)
         if not ok or not saved then
             Log.warn(source.viewKey .. ".save", "Could not save the view. Change applies this session.")
@@ -363,10 +292,13 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
         return ok and current
     end
 
+    -- Invalidate callbacks first. The native window may already be gone by
+    -- the time the next Logic or Draw event observes a close.
     local function remove()
         local state = active
         active = nil
         if not state then return end
+        Log.support(source.viewKey .. ".closed", "Picker detached.")
         local ok, mounted = pcall(stillMounted, state)
         local detached = not ok or not mounted
         -- Reopening can keep the static header and replace any subset of
@@ -378,6 +310,9 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
                 if missing(check) then retired[check.node] = true end
             end
             clearMarker(state)
+            List.restore(state.list)
+            List.releaseInset(state.inset)
+            if state.sortButton and not retired[state.sortButton] then destroy(state.sortButton) end
         end
         local function dispose(button)
             if button then
@@ -385,7 +320,6 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
             end
         end
         dispose(state.eye)
-        dispose(state.sizeButton)
         if state.view then state.view:destroy(detached, retired[state.view.panel]) end
         -- The outer modal is owned by the shared HUD, not the retiring dialog.
         Frames.restore(state.changes, detached)
@@ -402,13 +336,13 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
                 active.suspended = true
                 Frames.restore(active.changes, true)
                 active.changes = nil
-                pendingIssue, compact = nil, false
+                pendingIssue, listOnly = nil, false
             end
             return true
         end
         if status == "closed" then
             remove()
-            failed, pendingIssue, compact = false, nil, false
+            failed, pendingIssue, listOnly = false, nil, false
             return true
         end
         if active.suspended then remove() end
@@ -421,17 +355,19 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
         Log.error(source.viewKey .. ".window", "Picker failed. Using the original list.", err)
     end
 
+    -- A larger frame can trigger a new native layout. Use its fresh snapshot
+    -- only when the same tasks survived the resize.
     local function grow(state, outer, root, snapshot)
-        if state.changes or state.compact or compact then return snapshot end
+        if state.changes or listOnly then return snapshot end
         state.changes = Frames.fit(api, outer, root, source.borderID, source.windowState)
-        if not state.changes then state.compact = true; return snapshot end
+        if not state.changes then return snapshot end
         local resized = readSource()
-        if hosts(api) and Model.sameTasks(snapshot, resized) then return resized end
+        if hosts() and Model.sameTasks(snapshot, resized) then return resized end
         Frames.restore(state.changes)
-        state.changes, state.compact = nil, true
+        state.changes = nil
         -- A partial native rebuild is temporary. Retry on a later draw.
         local restored = readSource()
-        if hosts(api) and restored.status == "ready" then return restored end
+        if hosts() and restored.status == "ready" then return restored end
     end
 
     -- Keep the cheap dimension check independent of the boss label scan.
@@ -445,35 +381,150 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
         Frames.sync(api, changes)
     end
 
-    local function resizeGrid(state)
-        if not canUse(state) or state.standard then return end
-        local snapshot = readSource()
-        local outer, header, _, root = hosts(api)
-        if snapshot.status ~= "ready" or not outer then remove(); return end
-        local shrinking = state.changes ~= nil
-        state.view:release()
-        if shrinking then
-            Frames.restore(state.changes)
-            state.changes, state.compact = nil, true
-            snapshot = readSource()
-        else
-            state.compact = false
-            snapshot = grow(state, outer, root, snapshot)
+    -- The stock portal already has a prompt and a sort control. Cover
+    -- those strips only. The middle remains the native scrolling list.
+    local function buildTools(state, outer)
+        local host = api.Layer.new(state.header)
+        state.sortButton = host
+        host.enabled, host.clickthrough = true, true
+        host:SetSize(0,0,1,1)
+        local function strip()
+            local bar = api.Canvas.new(host)
+            bar.enabled,bar.clickthrough = true,false
+            return bar
         end
-        if not snapshot or snapshot.status ~= "ready" then remove(); return end
-        state.view:update(snapshot)
-        state.view.panel:MoveToFront()
-        state.sizeButton:update(state.changes ~= nil, false)
-        if shrinking or state.changes then remember(false, shrinking) end
+        state.top, state.bottom = strip(),strip()
+        local search = api.InputField.new(host)
+        state.listSearch = search
+        search.stylesheetID = ids.StyleSheet.INPUT_DEFAULT
+        search:Setup(api.TextContentVisibilityMode.VISIBLE,api.InputFieldFilterMode.NONE,80)
+        search.emptyText = portalOptions and "Search for a Boss or Destination" or "Search for a Boss"
+        search.text.font = ids.Font.MUSEO_SANS_15PT_REGULAR
+        search.content = state.query or ""
+        search:Subscribe(api.Hook.ONCONTENTCHANGED,"grim-gem-list-search",function(_,_,content)
+            if active == state and state.standard and state.list and type(content) == "string" then
+                state.pendingQuery = content
+            end
+        end)
+        local function label(text)
+            local item = api.Text.new(host)
+            item.clickthrough, item.font = true, ids.Font.MUSEO_SANS_15PT_REGULAR
+            item.content, item.rgba = text, 0xECC76DFF
+            item:AlignTo(api.AlignMode.CENTRE,api.AlignMode.CENTRE)
+            return item
+        end
+        state.empty, state.sortLabel = label("No bosses match your filters."),label("Sort by")
+        state.order, state.syncOrder, state.pollOrder = Sort.dropdown(api,ids,host,preferences,function(choice)
+            if active == state and state.standard and state.list then state.pendingOrder = choice end
+        end)
+        track(state,outer,state.header)
     end
 
-    local function mountSize(state, header)
-        if state.sizeButton then state.sizeButton:destroy() end
-        state.sizeButton = sizeButton(api, ids, header, function()
-            local ok, err = pcall(resizeGrid, state)
-            if not ok then fail(err) end
-        end, state.live)
-        state.sizeButton:update(state.changes ~= nil, state.standard)
+    local function positionTools(state, outer)
+        local x,y,width,height = outer.x,outer.y,outer.width,outer.height
+        local function bar(node,top,h)
+            node:SetPos(x,top)
+            node:SetSize(width,h)
+            node:Clear()
+            node:AddRectangle(0,0,width,h,0x211C1CFF)
+        end
+        local area = state.list.area
+        local top = portalOptions and area.y or 32
+        local bottom = portalOptions and height-area.y-area.height or 32
+        local footer = y+height-bottom
+        bar(state.top,y,top)
+        bar(state.bottom,footer,bottom)
+        state.listSearch:SetPos(x+5,y+(top-25)//2)
+        state.listSearch:SetSize(width-10,25)
+        local w = math.min(280,width-92)
+        state.order:SetPos(x+width-w-5,footer+(bottom-24)//2)
+        state.order:SetSize(w,24)
+        state.sortLabel:SetPos(x+width-w-80,footer)
+        state.sortLabel:SetSize(74,bottom)
+        state.empty:SetPos(x,y+top)
+        state.empty:SetSize(width,height-top-bottom)
+        state.empty.hidden = state.list.visible ~= 0
+        state.syncOrder()
+        state.sortButton.hidden = false
+    end
+
+    local function releaseList(state)
+        List.restore(state.list)
+        List.releaseInset(state.inset)
+        state.list,state.inset,state.pendingQuery,state.pendingOrder = nil,nil,nil,nil
+        if state.sortButton then state.sortButton.hidden = true end
+    end
+
+    -- Apply text and order together on Draw. A viewport refresh can reset
+    -- the old layout just as the dropdown fires. Retain the requested order
+    -- across that refresh but never reuse the previous native handles.
+    local function sortList(state,outer,snapshot)
+        if state.marker or state.sortRejected then return end
+        if state.list and state.pollOrder and not state.pendingOrder then state.pollOrder() end
+        if state.pendingOrder then
+            Sort.change(preferences,state.pendingOrder)
+            state.pendingOrder = nil
+        end
+        if state.pendingQuery then state.query,state.pendingQuery = state.pendingQuery,nil end
+        if state.list then
+            if state.list.revision == preferences.revision and state.query == state.list.query
+                and Model.sameTasks(state.list.snapshot,snapshot)
+                and List.sameAvailability(state.list.snapshot,snapshot)
+                and List.valid(state.list) then return end
+            List.restore(state.list)
+            state.list = nil
+            snapshot = readSource()
+        end
+        if snapshot.status ~= "ready" then releaseList(state); return end
+        state.list,state.sortRejected = List.sort(api,outer,snapshot,preferences,source,state.query)
+        if not state.list then
+            releaseList(state)
+            if state.sortRejected then
+                Log.warn(source.viewKey .. ".sort","The client rejected a row position. Keeping the original order.")
+            end
+            return
+        end
+        local area = state.list.area
+        if taskOptions and not state.inset then state.inset = List.inset(api,source,area.viewport) end
+        if (taskOptions and not state.inset) or (portalOptions and
+            (area.y < 25 or outer.height-area.y-area.height < 24)) then
+            releaseList(state)
+            state.sortRejected = true
+            Log.warn(source.viewKey .. ".tools","No space for list controls. Keeping the original layout.")
+            return
+        end
+        if Log.enabled then
+            local detail = string.format("Standard order %d, showing %d of %d.",
+                state.list.order,state.list.visible,#snapshot.entries)
+            if portalOptions then
+                -- Each row has a caption and target, plus any matched art.
+                detail = detail .. string.format(" Matched %d button pieces.", #state.list.parts-2*#snapshot.entries)
+            end
+            Log.support(source.viewKey .. ".sorted",detail)
+        end
+        if not state.sortButton then buildTools(state,outer) end
+        positionTools(state,outer)
+    end
+
+    -- Gallery and List are the only two views. When the game cannot
+    -- accommodate full-sized cards, leave the list usable and preserve
+    -- the player's preference for their next opening.
+    local function fitsGallery(outer)
+        return outer.width >= 700 and outer.height >= 400
+    end
+
+    local function fallbackList(state, outer, header)
+        if state.view then
+            state.view:release()
+            state.view.panel.hidden = true
+        end
+        Frames.restore(state.changes)
+        state.changes, state.standard = nil, true
+        state.eye:setStandard(true)
+        local snapshot = readSource()
+        if snapshot.status == "ready" then sortList(state, outer, snapshot) end
+        track(state, outer, header)
+        present(state)
     end
 
     local mountGrid
@@ -481,8 +532,9 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
         state.standard = false
         snapshot = grow(state, outer, root, snapshot)
         if not snapshot then remove(); return end
-        if not state.sizeButton and (state.changes or (choice.compact and Frames.canGrow(api, root))) then
-            mountSize(state, header)
+        if not fitsGallery(outer) then
+            fallbackList(state, outer, header)
+            return
         end
         if state.view then
             state.view:update(snapshot)
@@ -501,11 +553,15 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
     local function toggle(state, locate, previous)
         if not state or not canUse(state) then return end
         local snapshot = readSource()
-        local outer, header, _, root = hosts(api)
+        local outer, header, _, root = hosts()
         if snapshot.status ~= "ready" or not outer then remove(); return end
         local view = state.view
         clearMarker(state)
         if state.standard then
+            listOnly = false
+            releaseList(state)
+            snapshot = readSource()
+            if snapshot.status ~= "ready" then remove(); return end
             if not showGrid(state, outer, header, root, snapshot) then return end
         else
             if Model.fingerprint(snapshot) ~= view.fingerprint then
@@ -520,6 +576,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
                     return
                 end
             end
+            view.pendingTask,view.pendingOffset = nil,nil
             view:release()
             view.panel.hidden = true
             Frames.restore(state.changes)
@@ -530,13 +587,14 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
                     clearMarker(state)
                     Log.warn(source.viewKey .. ".marker", "Could not highlight the original row.", err)
                 end
+            elseif preferences then
+                sortList(state, outer, readSource())
             end
         end
         state.eye:setStandard(state.standard)
-        if state.sizeButton then state.sizeButton:update(state.changes ~= nil, state.standard) end
         track(state, outer, header)
         -- Locating a row is a one-off action, not a change of preference.
-        if not locate then remember(state.standard, choice.compact) end
+        if not locate then remember(state.standard) end
     end
 
     function self:toggle(owner)
@@ -544,13 +602,13 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
         if not ok then fail(err) end
     end
 
-    function self:eye(parent, owner, onClick)
-        return eyeButton(api, ids, parent, pretty, onClick or function() self:toggle(owner) end, owner and owner.live)
+    function self:eye(parent, owner)
+        return eyeButton(api, ids, parent, pretty, function() self:toggle(owner) end, owner.live)
     end
 
-    function self:mode()
-        local shown = active ~= nil and not active.suspended
-        return shown, shown and active.standard
+    -- Both pickers share a modal. Only its visible owner can draw into it.
+    function self:isActive()
+        return active ~= nil and not active.suspended
     end
 
     -- Reuse a search after replacing the grid, but only carry the selected
@@ -560,17 +618,17 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
         if old then old:destroy() end
         local view = View.new(api, ids, outer, readSource, icons, {
             overlay = header, source = source, locate = function() toggle(state, true) end,
-            assignment = assignment, live = state.live,
+            assignment = assignment, live = state.live, taskOptions = taskOptions, portalOptions = portalOptions,
             recall = function(entry) toggle(state, true, entry) end,
         })
         state.view = view
         if old then
-            view.query = old.query
+            view.query, view.managing = old.query, old.managing
             view.search.content = old.query
         end
         view:update(snapshot)
         if old and view.fingerprint == old.fingerprint and view.shown[old.index] then
-            view.index = old.index
+            view.index, view.offset = old.index, old.offset
             view:render(old.preview ~= nil)
         end
         view.panel:MoveToFront()
@@ -583,12 +641,17 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
     end
 
     local function mount(outer, header, root, snapshot, changes)
-        local state = {header = header, standard = choice.standard, compact = choice.compact, changes = changes}
+        if Log.enabled then
+            Log.support(source.viewKey .. ".opened", string.format("%s, %d rows, %d x %d.",
+                choice.standard and "Standard list" or "Grid", #snapshot.entries, outer.width, outer.height))
+        end
+        local state = {header = header, standard = choice.standard or listOnly, changes = changes}
         active = state
         state.live = function() return canUse(state) end
         state.eye = self:eye(header, state)
         state.eye:setStandard(state.standard)
         if not state.standard and not showGrid(state, outer, header, root, snapshot) then return end
+        if state.standard then sortList(state, outer, snapshot) end
         track(state, outer, header)
     end
 
@@ -601,11 +664,11 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
             replacement = replacement or replaced(active)
             if replacement or (not visible(active.eye.layer)
                 and (active.standard or not visible(active.view.panel))) then
-                compact, pendingIssue = false, nil
+                listOnly, pendingIssue = false, nil
                 local changes = active.changes
                 if snapshot.status == "ready" and changes and not changes.rejected
-                    and not choice.standard and not choice.compact then
-                    local outer, header, _, root = hosts(api)
+                    and not choice.standard then
+                    local outer, header, _, root = hosts()
                     if outer and outer == active.view.parent and root == changes.root
                         and root.parent == changes.content and header == changes.clips[2].node then
                         active.changes = nil
@@ -619,19 +682,23 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
             end
         end
         if snapshot.status ~= "ready" then
-            if active and active.changes and not active.changes.confirmed
-                and snapshot.status == "changed" then compact = true end
+            local resizing = active and active.changes and not active.changes.confirmed
             remove()
+            -- If restoring the frame immediately fixes the rows, avoid a
+            -- resize loop. Independently changing rows can recover normally.
+            if resizing and snapshot.status == "changed" and readSource().status == "ready" then
+                listOnly = true
+            end
             if snapshot.status == "unreadable" then
                 Log.error(source.viewKey .. ".read", "Cannot read the list. Using the original interface.", snapshot.mismatch)
             elseif snapshot.status == "changed" then
                 return "layout", snapshot.reason, snapshot.mismatch
             end
-            if snapshot.status == "closed" then failed, pendingIssue, compact = false, nil, false end
+            if snapshot.status == "closed" then failed, pendingIssue, listOnly = false, nil, false end
             return
         end
         if failed then return end
-        local outer, header, _, root = hosts(api)
+        local outer, header, _, root = hosts()
         if not outer then
             remove()
             return "frame"
@@ -642,7 +709,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
             return
         end
         local view = active.view
-        local previousEye, previousSize = active.eye, active.sizeButton
+        local previousEye = active.eye
         if view and view.failed then
             -- The input handler already logged the underlying error.
             remove()
@@ -662,17 +729,16 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
             if active.marker and Model.fingerprint(snapshot) ~= active.markerFingerprint then
                 clearMarker(active)
             end
+            sortList(active, outer, snapshot)
         else
-            if active.changes and active.changes.rejected then
-                Frames.restore(active.changes)
-                active.changes, active.compact = nil, true
-                if active.sizeButton then active.sizeButton:update(false, false) end
-                Log.warn(source.viewKey .. ".size", "Client limited the frame. Keeping compact size.")
+            if active.changes and not active.changes.rejected and not fitsGallery(outer) then
+                Frames.sync(api, active.changes)
+            end
+            if (active.changes and active.changes.rejected) or not fitsGallery(outer) then
+                fallbackList(active, outer, header)
+                return
             elseif active.changes and not active.changes.dragging then
                 Frames.settle(active.changes)
-            end
-            if active.sizeButton and not visible(active.sizeButton.layer) then
-                mountSize(active, header)
             end
             if not visible(view.panel) or not visible(view.parent) then
                 -- A native rebuild can discard the previous dynamic children.
@@ -684,7 +750,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
                 view:update(snapshot)
             end
         end
-        if previousEye ~= active.eye or previousSize ~= active.sizeButton or view ~= active.view then
+        if previousEye ~= active.eye or view ~= active.view then
             track(active, outer, header)
         end
         present(active)
@@ -712,20 +778,45 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
     local function checkOpening()
         if closing() then return end
         if not api.Interfaces:GetInterface(source.interfaceID) then
-            if active or failed or compact or pendingIssue then refresh({status="closed"}) end
+            if active or failed or listOnly or pendingIssue then refresh({status="closed"}) end
             return
         end
         if failed then return end
         local replacement = active and replaced(active)
         if active and not replacement and visible(active.eye.layer) and (active.standard or
             (visible(active.view.panel) and visible(active.view.parent)
-            and (not active.sizeButton or visible(active.sizeButton.layer)))) then
+            and not (active.changes and active.changes.rejected)
+            and (active.changes or fitsGallery(active.view.parent)))) then
             active.replacedEye, active.remounted = false, false
+            if active.standard then
+                -- A partial reset can briefly put two names in one slot.
+                -- Restore surviving pairs before reading that intermediate
+                -- layout. Keep the user's choice if a fresh scan must wait.
+                local invalid = active.list and not List.valid(active.list)
+                if invalid then
+                    if active.pendingOrder then Sort.change(preferences,active.pendingOrder) end
+                    List.restore(active.list)
+                    active.list = nil
+                end
+                if invalid or active.pendingOrder or active.pendingQuery
+                    or (active.list and active.list.revision ~= preferences.revision) then
+                    refresh(readSource())
+                end
+                return
+            end
+            -- Apply a queued action before scrolling. A sort or filter can
+            -- reset the offset and change which cards are visible.
+            local view = active.view
+            if view.pendingTask then view:applyTaskAction() end
+            if view.pendingOffset then view:applyScroll() end
+            if view.appliedRevision ~= preferences.revision then view:update(readSource()) end
             return
         end
         refresh(readSource(), replacement)
     end
 
+    -- Handle any rebuild before moving the frame or validating direct clicks.
+    -- A suspended window may still own IDs whose handles are unsafe to read.
     function self:draw()
         local ok, err = pcall(checkOpening)
         if not ok then fail(err); return end
@@ -739,7 +830,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment)
 
     function self:shutdown()
         remove()
-        failed, pendingIssue, compact = false, nil, false
+        failed, pendingIssue, listOnly = false, nil, false
     end
     return self
 end

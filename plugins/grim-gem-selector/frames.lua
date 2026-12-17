@@ -20,12 +20,6 @@ local function taskFrame(api, root)
     return modal, content
 end
 
--- A saved compact view needs its expand control without first growing the window.
-function Frames.canGrow(api, root)
-    local frame = taskFrame(api, root)
-    return frame and (frame.width < frame.parent.width - 16 or frame.height < frame.parent.height - 16)
-end
-
 local function settingsFrame(api, host)
     -- The ready event can supply a dynamic child of the settings list.
     local node = host
@@ -158,6 +152,8 @@ local function enforce(api, changes)
         or content.width ~= changes.cw or content.height ~= changes.ch then changes.rejected = true end
 end
 
+-- Resizing a component can trigger another resize callback immediately.
+-- Skip re-entry and let the window owner handle any rejected resize.
 function Frames.sync(api, changes)
     if not changes or changes.stopped or changes.busy or changes.rejected then return end
     changes.busy = true
@@ -232,7 +228,7 @@ function Frames.settle(changes)
     changes.lastX, changes.lastY = frame.x, frame.y
 end
 
--- A picker supplies its root. The settings preview supplies only a host.
+-- A picker supplies its root. The settings cog supplies only a host.
 -- Return the saved changes to the caller on success. On failure undo any
 -- partial resize and let the caller use the available space.
 function Frames.fit(api, host, root, borderID, windowState)
@@ -247,8 +243,10 @@ function Frames.fit(api, host, root, borderID, windowState)
         local dh = inner and frame.height - inner.height or 0
         if dw < 0 or dw > 48 or dh < 0 or dh > 64 then return end
         local bounds = frame.parent
-        local width = math.max(frame.width, math.min(1000 + dw, bounds.width - 16))
-        local height = math.max(frame.height, math.min(600 + dh, bounds.height - 16))
+        -- Use the available Hub space for settings without moving or
+        -- resizing the Hub itself. Keep the live pickers' original caps.
+        local width = math.max(frame.width, math.min(root and 1000 + dw or 1120, bounds.width - (root and 16 or 8)))
+        local height = math.max(frame.height, math.min(root and 600 + dh or 760, bounds.height - (root and 16 or 8)))
         local oldWidth, oldHeight = host.width, host.height
         resize(changes, frame, width, height)
         if inner then resize(changes, inner, width - dw, height - dh) end
@@ -259,8 +257,8 @@ function Frames.fit(api, host, root, borderID, windowState)
             or host.width > frame.width or host.height > frame.height then
             error("client kept the original content size", 0)
         end
+        keepInside(changes, frame, bounds)
         if inner then
-            keepInside(changes, frame, bounds)
             changes.root, changes.interfaceID, changes.rootID = root, root.interfaceID, root.staticID
             changes.clips = {}
             for _, node in ipairs({root, api.Interfaces:GetComponent(changes.interfaceID, borderID)}) do
@@ -275,7 +273,7 @@ function Frames.fit(api, host, root, borderID, windowState)
     end)
     if not ok then
         Frames.restore(changes)
-        Log.warn("frame.resize", "Keeping the compact layout.", err)
+        Log.warn("frame.resize", "Keeping the original window size.", err)
     elseif #changes > 0 then
         return changes
     end

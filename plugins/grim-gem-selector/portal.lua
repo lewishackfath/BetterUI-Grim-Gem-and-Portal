@@ -1,115 +1,133 @@
 -- War's Retreat, PVM_PORTAL_MANAGEMENT. Never infer a destination from
 -- its position. Only destinations present in the open list can appear.
 local portraits = require("portraits")
+local Model = require("model")
 local INTERFACE = 645
+-- The native portal greys out the label itself. This signal survives
+-- colour tags in the caption and lists where every destination is grey.
+local DISABLED_RGB = 0x8E8E8E
 local Portal = {
     name = "Portal Attunement", viewKey = "portalView", interfaceID = INTERFACE,
     outerID = 2, borderID = 16, title = {INTERFACE, 5},
-    controlID = 12, viewportID = 14, directCaption = "Click to attune",
+    captionID = 11, controlID = 12, viewportID = 14,
 }
 
 -- The portal can name a dungeon or encounter instead of its Reaper boss.
 -- Keep the original destination label and allow searching by either name.
-local aliases = {
-    ["Araxxor"] = "Araxxi",
-    ["Araxyte hive"] = "Araxxi",
-    ["Barrows"] = "The Barrows Brothers",
-    ["Barrows Brothers"] = "The Barrows Brothers",
-    ["Barrows: Rise of the Six"] = "The Barrows: Rise of the Six",
-    ["Rise of the Six"] = "The Barrows: Rise of the Six",
-    ["Fight Caves"] = "TzTok-Jad",
-    ["TzHaar Fight Cave"] = "TzTok-Jad",
-    ["Fight Kiln"] = "Har-Aken",
-    ["Twin Furies"] = "The Twin Furies",
-    ["Vindicta"] = "Vindicta & Gorvek",
-    ["Telos, the Warden"] = "Telos",
-    ["Solak"] = "Solak, Guardian of the Grove",
-    ["Temple of Aminishi"] = "Seiryu the Azure Serpent",
-    ["The Temple of Aminishi"] = "Seiryu the Azure Serpent",
-    ["Dragonkin Laboratory"] = "Black Stone Dragon",
-    ["The Dragonkin Laboratory"] = "Black Stone Dragon",
-    ["Shadow Reef"] = "The Ambassador",
-    ["The Shadow Reef"] = "The Ambassador",
-    ["Raksha"] = "Raksha, the Shadow Colossus",
-    ["Kerapac"] = "Kerapac, the bound",
-    ["TzekHaar Front"] = "TzKal-Zuk",
-    ["The Zamorakian Undercity"] = "Zamorak, Lord of Chaos",
-    ["Zamorakian Undercity"] = "Zamorak, Lord of Chaos",
-    ["Zamorak"] = "Zamorak, Lord of Chaos",
-    ["Rasial"] = "Rasial, the First Necromancer",
-    ["Vorkath"] = "Zemouregal & Vorkath",
-    ["Fort Forinthry"] = "Zemouregal & Vorkath",
-    ["Sanctum of Rebirth"] = "Nakatra, Devourer Eternal",
-    ["Gate of Elidinis"] = "The Gate of Elidinis",
-    ["Amascut"] = "Amascut, the Devourer",
-    ["Ivar"] = "Ivar, King of Bones",
-    ["Silverquill"] = "Silverquill, the Dreadhog",
-    ["Ghrazi Blood Knights"] = "The Ghrazi Blood Knights",
-}
+local aliases = require("boss_search").portraits
 
 local function normal(name)
     return name:lower():gsub("&", "and"):gsub("[^%w]", "")
 end
 local artwork = {}
+for name in pairs(require("model_profiles")) do artwork[normal(name)] = name end
 for name in pairs(portraits) do artwork[normal(name)] = name end
 for name, boss in pairs(aliases) do artwork[normal(name)] = boss end
 
 -- PVM_PORTAL_DESTINATION column 1 -> column 3. These keys identify
 -- attunements, never button positions, row IDs or actions.
+-- Additional fields are BSLAY_KILLS_ suffixes. Check every mode that
+-- could qualify, including alternate bosses sharing a portal. Only the
+-- final boss counts for an Elite Dungeon. Never infer a lock from artwork.
+local function destination(name, ...)
+    local counters = {...}
+    for i, suffix in ipairs(counters) do counters[i] = "BSLAY_KILLS_" .. suffix end
+    return {name=name, counters=counters}
+end
+
 local destinations = {
-    [1] = "Bork",
-    [2] = "Glacor cavern",
-    [3] = "Tormented demons",
-    [4] = "Airut peninsula",
-    [5] = "Giant mole",
-    [6] = "Barrows",
-    [7] = "Dagannoth Kings",
-    [8] = "Corporeal beast",
-    [9] = "King Black Dragon",
-    [10] = "Queen Black Dragon",
-    [11] = "Kalphite Queen",
-    [12] = "Kalphite King",
-    [13] = "Commander Zilyana",
-    [14] = "General Graardor",
-    [15] = "Kree'arra",
-    [16] = "K'ril Tsutsaroth",
-    [17] = "Nex",
-    [18] = "Legiones",
-    [19] = "Araxyte hive",
-    [20] = "Vorago",
-    [21] = "Gregorovic",
-    [22] = "Helwyr",
-    [23] = "The Twin Furies",
-    [24] = "Vindicta & Gorvek",
-    [25] = "Telos",
-    [26] = "The Magister",
-    [27] = "Solak, Guardian of the Grove",
-    [28] = "Temple of Aminishi",
-    [29] = "Dragonkin Laboratory",
-    [30] = "Shadow Reef",
-    [31] = "Liberation of Mazcab",
-    [32] = "TzHaar Fight Caves",
-    [33] = "TokHaar Fight Kiln",
-    [34] = "Raksha",
-    [35] = "Rex Matriarchs",
-    [36] = "Kerapac",
-    [37] = "Arch-Glacor",
-    [38] = "Croesus",
-    [39] = "TzKal-Zuk",
-    [40] = "The Zamorakian Undercity",
-    [41] = "Rasial's Citadel",
-    [42] = "Fort Forinthry (Zemouregal & Vorkath)",
-    [43] = "Sanctum of Rebirth",
-    [44] = "The Gate of Elidinis",
-    [45] = "Amascut",
-    [46] = "Flesh-hatcher Mhekarnahz",
-    [47] = "Ivar",
-    [48] = "Silverquill",
-    [49] = "The Ghrazi Blood Knights",
+    [1] = destination("Bork"),
+    [2] = destination("Glacor cavern"),
+    [3] = destination("Tormented demons"),
+    [4] = destination("Airut peninsula"),
+    [5] = destination("Giant mole", "GIANTMOLE", "GIANTMOLE_HARDMODE"),
+    [6] = destination("Barrows", "BARROWS", "BARROWSROTS"),
+    [7] = destination("Dagannoth Kings", "DAGANNOTHKINGS"),
+    [8] = destination("Corporeal beast", "CORPBEAST"),
+    [9] = destination("King Black Dragon", "KINGBLACKDRAGON"),
+    [10] = destination("Queen Black Dragon", "QUEENBLACKDRAGON"),
+    [11] = destination("Kalphite Queen", "KALPHITEQUEEN"),
+    [12] = destination("Kalphite King", "KALPHITEKING"),
+    [13] = destination("Commander Zilyana", "GWD_ZILYANA", "GWD_ZILYANA_HARDMODE"),
+    [14] = destination("General Graardor", "GWD_GRAARDOR", "GWD_GRAARDOR_HARDMODE"),
+    [15] = destination("Kree'arra", "GWD_KREEARRA", "GWD_KREEARRA_HARDMODE"),
+    [16] = destination("K'ril Tsutsaroth", "GWD_KRIL", "GWD_KRIL_HARDMODE"),
+    [17] = destination("Nex", "GWD_NEX", "NEX2"),
+    [18] = destination("Legiones", "LEGIONES"),
+    [19] = destination("Araxyte hive", "ARAXXI"),
+    [20] = destination("Vorago", "VORAGO", "VORAGO_HARDMODE"),
+    [21] = destination("Gregorovic", "SLISKE", "SLISKE_HARDMODE"),
+    [22] = destination("Helwyr", "HELWYR", "HELWYR_HARDMODE"),
+    [23] = destination("The Twin Furies", "TWINDEMONS", "TWINDEMONS_HARDMODE"),
+    [24] = destination("Vindicta & Gorvek", "VINDICTA", "VINDICTA_HARDMODE"),
+    [25] = destination("Telos", "GWD2_SOLO_BOSS"),
+    [26] = destination("The Magister", "MENAPHOS_SLAYER_BOSS"),
+    [27] = destination("Solak, Guardian of the Grove", "SOLAK"),
+    [28] = destination("Temple of Aminishi", "DUNGEON_AMINISHI3"),
+    [29] = destination("Dragonkin Laboratory", "DUNGEON_DRAGONFORT3"),
+    [30] = destination("Shadow Reef", "DUNGEON_ULTHVEN3"),
+    [31] = destination("Liberation of Mazcab", "BEASTMASTER", "YAKAMARU"),
+    [32] = destination("TzHaar Fight Caves", "JAD"),
+    [33] = destination("TokHaar Fight Kiln", "HARAKEN"),
+    [34] = destination("Raksha", "DINO_BOSS_SOLO", "DINO_BOSS_DUO"),
+    [35] = destination("Rex Matriarchs", "REXKINGS"),
+    [36] = destination("Kerapac", "EGWD_JAS_BOSS", "EGWD_JAS_BOSS_HARDMODE"),
+    [37] = destination("Arch-Glacor", "EGWD_WEN_BOSS", "EGWD_WEN_BOSS_HARDMODE"),
+    [38] = destination("Croesus", "EGWD_BIK_BOSS"),
+    [39] = destination("TzKal-Zuk", "EGWD_FUL_BOSS", "EGWD_FUL_BOSS_HARDMODE"),
+    [40] = destination("The Zamorakian Undercity", "EGWD_ZAMORAK_BOSS"),
+    [41] = destination("Rasial's Citadel", "HERMOD_BOSS", "RASIAL_BOSS"),
+    [42] = destination("Fort Forinthry (Zemouregal & Vorkath)", "FORT_BOSS_ZEMO_VORKATH", "FORT_BOSS_ZEMO_VORKATH_HARD"),
+    [43] = destination("Sanctum of Rebirth", "RAID_REBIRTH1_SLAYER_MASTER_BOSS", "RAID_REBIRTH1_SLAYER_MASTER_BOSS_HARDMODE"),
+    [44] = destination("The Gate of Elidinis", "ELIDINIS_BOSS"),
+    [45] = destination("Amascut", "AMASCUT_BOSS", "AMASCUT_BOSS_HARDMODE"),
+    [46] = destination("Flesh-hatcher Mhekarnahz", "STALKER_BOSS"),
+    [47] = destination("Ivar", "WENDLE_GIANT_BOSS"),
+    [48] = destination("Silverquill", "WENDLE_HEDGEHOG_BOSS"),
+    [49] = destination("The Ghrazi Blood Knights", "BLOOD_KNIGHT_BOSS", "BLOOD_KNIGHT_BOSS_HARDMODE"),
 }
 
-local function readSlot(key)
-    return var.VarPlayer[key].value
+local byName = {}
+for _, location in pairs(destinations) do
+    byName[normal(location.name)] = location
+    if location.name:match("^The ") then
+        byName[normal(location.name:sub(5))] = location
+    end
+end
+byName[normal("Fort Forinthry")] = destinations[42]
+byName[normal("Amascut, the Devourer")] = destinations[45]
+
+local function readPlayerValue(key)
+    local field = var.VarPlayer[key]
+    if field then return field.value end
+end
+
+local function eclipseFinished()
+    local quest = config and config.Quest and config.Quest.QUEST_DESERT_FINALE
+    if quest then return quest.hasFinishedQuest end
+end
+
+-- Some locked rows have a bright caption and a normal-looking action.
+-- Progress can only add a lock, never grant access. Missing data is not
+-- zero. In that case keep the native checks and any attunement veto.
+local function progressionLocked(entry)
+    local name = entry.name:gsub("^%d+[%.%)]%s*", "")
+    local location = byName[normal(name)]
+    -- The client can truncate the parenthetical part of this caption.
+    if not location and name:match("^Fort Forinthry%s*%(") then location = destinations[42] end
+    if not location or #location.counters == 0 then return false end
+    if location == destinations[45] then
+        -- Amascut was shown as selectable before Eclipse of the Heart.
+        -- Only a confirmed incomplete quest adds a veto. Completing it
+        -- still leaves both kill counters and the native checks in force.
+        local ok, complete = pcall(eclipseFinished)
+        if ok and complete == false then return true end
+    end
+    for _, key in ipairs(location.counters) do
+        local ok, value = pcall(readPlayerValue, key)
+        if not ok or value ~= 0 then return false end
+    end
+    return true
 end
 
 -- Only use a full name or its unique known boss alias. This also covers
@@ -118,8 +136,9 @@ local function markAttuned(entries, code)
     -- Zero is an empty slot. An unknown nonzero code is ambiguous, so the
     -- caller must disable direct selection even if the other slot matched.
     if code == 0 then return true end
-    local name = destinations[code]
-    if not name then return false end
+    local location = destinations[code]
+    if not location then return false end
+    local name = location.name
     local key = normal(name)
     local boss = artwork[key] or artwork[normal(name:gsub("%s*%(.*$", ""))]
     local hit
@@ -159,7 +178,8 @@ function Portal.hosts(api)
 end
 
 local function unavailable(status, reason)
-    return {status = status, entries = {}, mismatch = reason}
+    return {status = status, entries = {}, mismatch = reason,
+        reason = status == "changed" and reason or nil}
 end
 
 function Portal.cleanCaption(text)
@@ -179,18 +199,9 @@ function Portal.matchesControl(entry, x, y, width, height)
         and entry.height <= height + 8
 end
 
--- Some client layouts colour a disabled caption inline, others tint
--- the label. A muted colour can only veto a click, never permit one.
-local function muted(content, rgba)
-    local rgb = tonumber(content:match("^%s*<col=(%x%x%x%x%x%x)>") or "", 16)
-    if not rgb and type(rgba) == "number" then rgb = rgba >> 8 end
-    if not rgb then return false end
-    local r, g, b = (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255
-    local high = math.max(r,g,b)
-    return high < 192 and high - math.min(r,g,b) <= 18
-end
-
-local function inspect(api)
+-- Collect possible captions first, then keep only columns anchored by
+-- recognised destinations. The final snapshot contains no native handles.
+local function inspect(api, list)
     if not api.Interfaces:GetInterface(INTERFACE) then return unavailable("closed") end
     local root = api.Interfaces:GetComponent(INTERFACE, 0)
     if not root or not root.visibleGlobal then return unavailable("closed") end
@@ -209,11 +220,12 @@ local function inspect(api)
         end)
         if visited > 2000 then error("portal component limit") end
         local function consider(child)
-            if child.interfaceID ~= INTERFACE or child.visibleGlobal ~= true
-                or child.isRestricted ~= false then return end
+            if child.interfaceID ~= INTERFACE or child.isRestricted ~= false then return end
             local kind = child.type
             if kind ~= api.ComponentType.LABEL and kind ~= api.ComponentType.LAYER then return end
             local key = prefix .. ":" .. child.categoryID .. ":" .. child.dynamicID
+            local part = list and list.labels[key]
+            if child.visibleGlobal ~= true and not (part and part.node == child and part.hidden and child.hidden) then return end
             local left, top = x + child.x, y + child.y
             if kind == api.ComponentType.LAYER then
                 if depth < 4 then scan(child, left, top, key, depth + 1) end
@@ -234,13 +246,14 @@ local function inspect(api)
             if not portrait and name:match("^%d") then return end
             if portrait then slots[slot] = true end
             candidates[#candidates + 1] = {key = key, name = name, portrait = portrait,
-                muted = muted(content, child.rgba),
+                blocked = child.rgb == DISABLED_RGB and "Unavailable" or nil,
+                muted = Model.muted(content, child.rgba),
                 x = left, y = top, width = w, height = h, slot = slot}
         end
         for _, child in ipairs(children) do consider(child) end
     end
     -- Prefer the original captions. Some control layers repeat them, and
-    -- those controls move when the player filters or pages through the grid.
+    -- those controls move when the player filters or scrolls through the grid.
     for _, id in ipairs({11, 12}) do
         local layer = component(api, id, 14)
         if layer then scan(layer, layer.x, layer.y, INTERFACE .. ":" .. id, 0) end
@@ -266,26 +279,23 @@ local function inspect(api)
     end
     table.sort(entries, function(a, b) return a.key < b.key end)
     -- Both slots can veto the same visible destination. If either cannot
-    -- be reconciled with this list, Native.attach must stay in preview.
-    local firstOK, first = pcall(readSlot, "PVM_HUB_PORTAL_1")
-    local secondOK, second = pcall(readSlot, "PVM_HUB_PORTAL_2")
+    -- be reconciled with this list, Native.prepare refuses direct selection.
+    local firstOK, first = pcall(readPlayerValue, "PVM_HUB_PORTAL_1")
+    local secondOK, second = pcall(readPlayerValue, "PVM_HUB_PORTAL_2")
     local knownFirst = firstOK and markAttuned(entries, first)
     local knownSecond = secondOK and markAttuned(entries, second)
-    -- Only use relative dimming when this list has a brighter reference
-    -- row. A uniformly dark theme provides no evidence of a disabled row.
-    local hasBright = false
-    for _, row in ipairs(entries) do
-        if not row.muted then hasBright = true; break end
-    end
-    for _, row in ipairs(entries) do
-        if hasBright and row.muted and not row.blocked then row.blocked = "Unavailable" end
+    Model.markMuted(entries, "Unavailable")
+    for _, entry in ipairs(entries) do
+        if not entry.blocked and progressionLocked(entry) then entry.blocked = "Unavailable" end
     end
     return {status = "ready", entries = entries, portal = true,
         uncertain = not (knownFirst and knownSecond)}
 end
 
-function Portal.read(api)
-    local ok, snapshot = pcall(inspect, api)
+-- An exception invalidates the entire read. A partial list
+-- could otherwise attach a destination to the wrong control.
+function Portal.read(api,list)
+    local ok, snapshot = pcall(inspect, api,list)
     if ok then return snapshot end
     return unavailable("unreadable", tostring(snapshot))
 end

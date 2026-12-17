@@ -1,11 +1,12 @@
 -- Pick a Task. Layer 1 supplies captions and layer 0 owns the actual buttons.
 -- The display order can change without changing their native identities.
 -- The shared window uses hosts() for placement. Snapshots contain plain data.
+local Model = require("model")
 local INTERFACE = 1761
 local Reader = {
     name = "Pick a Task", viewKey = "pickerView", interfaceID = INTERFACE,
     outerID = 4, borderID = 7, title = {INTERFACE, 7, 0, 14},
-    controlID = 0, viewportID = 5, directCaption = "Click to choose",
+    captionID = 1, controlID = 0, viewportID = 5,
 }
 
 local function clean(text)
@@ -66,7 +67,9 @@ function Reader.windowState(api)
     return "open", root, header, viewport, content, title
 end
 
-local function inspect(api)
+-- A successful read contains one record per original caption. The key
+-- identifies that caption within the current opening, even after sorting.
+local function inspect(api, list)
     local status, root, _, viewport, content, title = Reader.windowState(api)
     if status ~= "open" then return {status = "closed", hidden = status == "hidden", entries = {}} end
     if root.isRestricted ~= false or content.isRestricted ~= false or viewport.isRestricted ~= false
@@ -94,9 +97,16 @@ local function inspect(api)
     if #children > 2000 then return changed("Task list exceeded the component limit.") end
     local function consider(child)
         if child.type ~= api.ComponentType.LABEL then return end
-        -- Hidden/restricted names are never read or offered as current results.
-        if child.visibleGlobal ~= true or child.isRestricted ~= false then return end
-        local name = clean(child.content)
+        if child.isRestricted ~= false then return end
+        -- Standard view can shorten or hide a verified label. Keep the
+        -- original identity available to Manage until the list is restored.
+        -- An ID reused by a replacement component is never enough.
+        local part = list and list.labels[child.dynamicID]
+        if part and part.node ~= child then part = nil end
+        if child.visibleGlobal ~= true and not (part and part.hidden and child.hidden) then return end
+        local content = child.content
+        if part and part.renamed and content == part.caption then content = part.original end
+        local name = clean(content)
         if name == "" then return end
         local dynamicID, x, y = child.dynamicID, child.x, child.y
         local w, h = child.width, child.height
@@ -126,7 +136,9 @@ local function inspect(api)
         seenIDs[dynamicID], seenNames[name:lower()] = true, true
         entries[#entries + 1] = {
             key = INTERFACE .. ":1:0:" .. dynamicID,
+            labelID = dynamicID,
             name = name,
+            muted = Model.muted(content, child.rgba),
             x = x, y = y, width = w, height = h,
             row = (y - offset) / 23 + 1,
             column = column,
@@ -145,20 +157,21 @@ local function inspect(api)
     end
     -- Iteration order can change on a rebuild. A stable key order lets the
     -- window compare snapshots before and after it resizes the viewport.
+    Model.markMuted(entries, "Locked")
     table.sort(entries, function(a, b) return a.key < b.key end)
     return { status = "ready", entries = entries, layout = layout }
 end
 
-function Reader.read(api)
+function Reader.read(api, list)
     -- An unloaded or stale native handle invalidates the entire snapshot.
-    local ok, snapshot = pcall(inspect, api)
+    local ok, snapshot = pcall(inspect, api, list)
     if not ok then return { status = "unreadable", entries = {}, mismatch = tostring(snapshot) } end
     return snapshot
 end
 
 -- Reader has checked the title and label slots. Validate the surrounding
 -- chrome relative to the current window, including after it grows.
-function Reader.hosts(api)
+function Reader.hosts(api, inset)
     local function layer(id, parent)
         local node = api.Interfaces:GetComponent(INTERFACE, id)
         if not node or node.type ~= api.ComponentType.LAYER or node.isRestricted ~= false
@@ -170,12 +183,14 @@ function Reader.hosts(api)
     local root, outer = layer(2), layer(4, 2)
     local header, viewport = layer(7, 2), layer(5, 4)
     if not root or not outer or not header or not viewport then return end
+    local toolbar = inset and inset.view == viewport and viewport.y == inset.top
+        and viewport.height == inset.height
     if header.x ~= 0 or header.y ~= 0 or header.width ~= root.width
         or header.height < outer.y + outer.height
         or outer.y < 28 or outer.y > 44 or outer.x < 0 or outer.x > 16
         or outer.width < 400 or outer.height < 180
         or outer.x + outer.width > root.width or outer.y + outer.height > root.height
-        or viewport.x ~= 0 or viewport.y ~= 0 or viewport.height ~= outer.height
+        or viewport.x ~= 0 or (not toolbar and (viewport.y ~= 0 or viewport.height ~= outer.height))
         or viewport.width > outer.width or viewport.width < outer.width - 32 then return end
     return outer, header, viewport, root
 end

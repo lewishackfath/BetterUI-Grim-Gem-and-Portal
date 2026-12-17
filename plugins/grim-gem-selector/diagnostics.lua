@@ -9,7 +9,15 @@ local prefix = tag .. version .. "] "
 local key, limit = "diagnostics.v1", 8
 local reported, entries, pending = {}, {}, false
 local loaded, loadRequested, clearRequested, unavailable
-local tick
+local tick, supportDirty
+Log.enabled = false
+
+-- Read the opt-in flag at startup so early window events can be recorded.
+-- The stored log itself loads on demand.
+function Log.configure(db)
+    local ok, saved = pcall(function() return db:GetBool("supportLogging") end)
+    Log.enabled = ok and saved == true
+end
 
 -- The client supplies a monotonic logic tick, not a wall-clock timestamp.
 -- Late reports can be compared with client uptime in the macOS crash log.
@@ -17,11 +25,29 @@ function Log.setTick(value)
     if type(value) == "number" and value >= 0 then tick = value end
 end
 
+-- Keep the two latest support events useful even after eight warnings.
+-- Beyond that, discard the oldest INFO before losing another error.
+-- Apply the same policy when merging a previous session on first flush.
+local function trim()
+    while #entries > limit do
+        local count, remove = 0, #entries
+        for i, entry in ipairs(entries) do
+            if entry.level == "INFO" then
+                count = count + 1
+                if count > 2 then remove = i end
+            end
+        end
+        table.remove(entries, remove)
+    end
+end
+
 -- One warning or error per operation code per load, until the user clears
 -- the history. Only the fixed message belongs in the persisted line.
 local function write(level, code, message, detail)
-    if reported[code] then return end
-    reported[code] = true
+    if level ~= "INFO" then
+        if reported[code] then return end
+        reported[code] = true
+    end
     local line = prefix .. "[" .. level .. "] " .. code .. " - " .. message
     if tick then line = line .. " [tick " .. tick .. "]" end
     local entry = {
@@ -34,7 +60,7 @@ local function write(level, code, message, detail)
         entry.detail = reason:sub(1, 160)
     end
     table.insert(entries, 1, entry)
-    if #entries > limit then table.remove(entries) end
+    trim()
     pending = true
 end
 
@@ -46,6 +72,30 @@ function Log.error(code, message, detail)
     write("ERROR", code, message, detail)
 end
 
+-- Only fixed status descriptions and numeric layout data belong here.
+-- Never persist raw exceptions, search text, boss names or player data.
+function Log.support(code, message)
+    if not Log.enabled then return end
+    if entries[1] and entries[1].code == code and entries[1].message == message then return end
+    write("INFO", code, message)
+end
+
+function Log.setSupport(value)
+    if value == nil then value = not Log.enabled end
+    if value == Log.enabled then return end
+    Log.enabled, supportDirty = value, true
+    Log.support("support.enabled", "Recording window and row layout events.")
+end
+
+-- A single-line snapshot fits a native input field. It contains only
+-- the same bounded records shown in the log, never entry.detail.
+function Log.exportText()
+    local lines = {}
+    for i, entry in ipairs(entries) do lines[i] = entry.line end
+    return table.concat(lines, " | ")
+end
+
+-- Panel callbacks queue database work for the next flush.
 function Log.requestLoad()
     if not loaded then loadRequested = true end
 end
@@ -54,6 +104,8 @@ function Log.requestClear()
     if #entries > 0 then clearRequested = true end
 end
 
+-- Index 1 is the newest entry. Return the count with it so the log panel
+-- can clamp the selected entry after a clear or a history merge.
 function Log.entry(index)
     return entries[index], #entries
 end
@@ -71,17 +123,17 @@ local function loadHistory(db)
     -- Preserve existing v1 records behind any new warnings. Reject control
     -- characters and formatting tags before text reaches a client widget.
     for line in stored:gmatch("[^\n]+") do
-        if #entries >= limit then break end
         if #line <= 256 and line:sub(1, #tag) == tag and not line:find("[%c<>]") then
             local build, level, code, message = line:sub(#tag+1):match(
                 "^(%d+%.%d+%.%d+)%] %[(%u+)%] ([%w%.]+) %- (.+)$")
-            if level == "WARN" or level == "ERROR" then
+            if level == "WARN" or level == "ERROR" or level == "INFO" then
                 -- Records from earlier builds have no tick suffix.
                 local savedTick = message:match(" %[tick (%d+)%]$")
                 if savedTick then message = message:gsub(" %[tick %d+%]$", "") end
                 entries[#entries+1] = {
                     version = build, level = level, code = code, message = message, line = line, tick = savedTick,
                 }
+                trim()
             end
         end
     end
@@ -91,6 +143,13 @@ end
 -- Logic and shutdown own database access. A new warning can precede the
 -- first read, so append older history behind the in-memory entries first.
 function Log.flush(db)
+    if supportDirty then
+        supportDirty = false
+        local ok, saved = pcall(function() return db:SetBool("supportLogging",Log.enabled) end)
+        if not ok or not saved then
+            Log.warn("support.save", "Support logging preference applies this session only.")
+        end
+    end
     if not pending and not loadRequested and not clearRequested then return end
     if clearRequested then
         clearRequested = false

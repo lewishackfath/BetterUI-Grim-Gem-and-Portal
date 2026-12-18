@@ -27,7 +27,8 @@ War's Portal is on by default. If you use **Better Teleport UIs 1.1.0 or later**
 
 - **Random Assignment** sits beside **Previous assignment**. It scrolls to a randomly suggested boss from all eligible results. Click the highlighted card to accept. The button is unavailable if BetterUI cannot verify the controls or finds no eligible matches.
 - **Previous assignment** lets you choose the last task recorded for this character when the boss is available and visible in your preferences.
-- Choose **Manage Boss List** under **Grim Gem** in the sidebar or settings cog to open a scrollable checklist. Tick bosses to show them in both views and untick them to hide them. **Unhide all** restores manually hidden bosses. The checklist works with the Grim Gem closed. You can also use **Manage** in the grid.
+- Choose **Manage** in Gallery or **Manage Boss List** under **Grim Gem** in the sidebar or settings cog. All three open the same pop-up window. Its search includes hidden bosses and leaves your Pick a Task search unchanged.
+- Tick a boss to show it in both views or untick it to hide it. **Unhide all** restores all manually hidden bosses, even those outside the search results. The Gallery updates as you change filters or tick boxes. **Done** and **X** close the window and keep your changes.
 - **Hide Locked Bosses** filters unavailable bosses in both views. **Drop "The"** removes the leading article from labels and sort order in both views. You can still search by the original name.
 
 Select **Done** to return. BetterUI saves the sort order, filters and hidden bosses locally. These choices apply only to Grim Gem.
@@ -37,6 +38,14 @@ Select **Done** to return. BetterUI saves the sort order, filters and hidden bos
 Under **War's Portal Attunement** in the settings cog, tick **Hide Already Attuned Locations** to omit both current destinations. **Hide Locked Locations** separately hides unavailable destinations. You can use either filter or both. Search remains in the live portal window.
 
 BetterUI checks the game’s rows, your two portal destinations and available boss kill counts. It also checks whether you’ve completed [Eclipse of the Heart](https://runescape.wiki/w/Eclipse_of_the_Heart) for Amascut. These checks can disable a card. They never override a game lock. Quest progress and boss kill counts aren’t saved.
+
+## Screenshots
+
+| Window | Examples |
+| --- | --- |
+| Grim Gem | [Boss gallery](submission/1.png) · [Manage Boss List](submission/2.png) · [Search and sort in List view](submission/4.png) |
+| War's Portal | [Hide locked destinations](submission/3.png) · [Locked and already attuned destinations](submission/5.png) |
+| Settings | [Local log and support logging](submission/6.png) |
 
 ## Support and feedback
 
@@ -48,7 +57,7 @@ For bugs, include your BetterUI version, operating system and client (live or be
 
 Open **Log** in the sidebar or **Local log** in the settings cog. BetterUI keeps up to eight entries locally. **Support logging** is off by default. Turn it on for troubleshooting to include window sizes, row counts and layout changes. Turn it off again when finished. The log excludes search text, character names, assignments and raw exceptions.
 
-With entries available, choose **Export text**, click in the field, select all and copy into a private support message. **Back** returns to the log. Editing the copy leaves saved entries unchanged. **Clear log** removes the history and keeps your settings.
+With entries available, choose **Export text**, click in the field, select all and copy into a private support message. **Back** returns to the log. Editing the copy leaves saved entries unchanged. **Clear log** removes the history and keeps your settings. After you clear a layout warning, BetterUI waits for the window to recover or close before reporting the same issue again.
 
 ### Export a diagnostic report
 

@@ -1,6 +1,5 @@
--- Settings and diagnostics for both plugin panels. They never mount a
--- search box, a portrait or any of the game's live selection controls.
-local ManagerWindow = require("manager_window")
+-- Settings and diagnostics for both plugin panels. Boss search lives
+-- in the separate Manage Boss List window, not in the settings tabs.
 local Log = require("diagnostics")
 local LogPanel = require("log_panel")
 local Settings = {}
@@ -10,9 +9,12 @@ local function place(item, x, y, w, h)
     item:SetSize(math.max(1,w), math.max(1,h))
 end
 
-function Settings.build(api, ids, view, controls, on, label)
+-- Each host owns its controls and active tab. Read shared preferences
+-- on refresh so edits in the other panel appear without rebuilding either.
+function Settings.build(api, ids, view, controls, items)
+    local label, button = items.label, items.button
     local panel, host = view.panel, view.parent
-    local tasks, portal = controls.managerOptions, controls.portalOptions
+    local tasks, portal = controls.taskOptions, controls.portalOptions
     local small = ids.Font.MUSEO_SANS_13PT_REGULAR
     local titleFont = ids.Font.MUSEO_SANS_19PT_REGULAR or ids.Font.MUSEO_SANS_15PT_REGULAR
 
@@ -26,56 +28,29 @@ function Settings.build(api, ids, view, controls, on, label)
         return (narrow and option.shortLabel) or option.label
     end
     for i, option in ipairs(controls.settings) do
-        local check = api.Check.new(panel)
-        switches[i] = check
-        check.stylesheetID = ids.StyleSheet.CHECKBOX_DEFAULT_LEFT_ALIGNED or ids.StyleSheet.CHECKBOX_DEFAULT
-        check.label, check.value = checkLabel(option, false), option.enabled
-        check.alignment, check.buttonSize = api.CheckAlignMode.LEFT, 18
-        check.enabled, check.clickthrough = true, false
-        on(check, api.Hook.ONBUTTONPRESSED, function(sender, currentValue)
-            if view.syncing then return end
-            if currentValue == nil and (type(sender) == "boolean" or type(sender) == "number") then
-                currentValue = sender
-            end
-            controls.setEnabled(option, currentValue)
+        switches[i] = items.check(panel, checkLabel(option, false), option.enabled, function(value)
+            controls.setEnabled(option, value)
         end)
     end
 
     function view:syncSettings()
-        self.syncing = true
         for i, check in ipairs(switches) do
             local option = controls.settings[i]
             local enabled = option.pending
             if enabled == nil then enabled = option.enabled end
             local text = checkLabel(option, self.narrowChecks)
             if check.label ~= text then check.label = text end
-            if check.value ~= enabled then check.value = enabled end
+            items.setChecked(check, enabled)
         end
-        self.syncing = false
     end
 
-    local function button(parent, text, action)
-        local node = api.Button.new(parent)
-        node.stylesheetID = ids.StyleSheet.BUTTON_DEFAULT
-        node.label, node.enabled, node.clickthrough = text, true, false
-        on(node, api.Hook.ONBUTTONPRESSED, action)
-        return node
-    end
-
-    local function option(parent, caption, options, field)
-        local box = api.Check.new(parent)
-        box.stylesheetID = ids.StyleSheet.CHECKBOX_DEFAULT_LEFT_ALIGNED or ids.StyleSheet.CHECKBOX_DEFAULT
-        box.alignment, box.buttonSize = api.CheckAlignMode.LEFT, 18
-        box.label, box.value = caption, options[field]
-        box.enabled, box.clickthrough = true, false
-        on(box, api.Hook.ONBUTTONPRESSED, function(sender, value)
-            if view.syncing then return end
-            if value == nil and (type(sender) == "boolean" or type(sender) == "number") then value = sender end
-            if value == 0 or value == 1 then value = value == 1 end
-            if value ~= nil and type(value) ~= "boolean" then return end
+    -- Keep the binding with each filter so layout and refresh use the
+    -- same order, even where the two pickers share a preference name.
+    local function addFilter(section, caption, options, field)
+        local box = items.check(section.layer, caption, options[field], function(value)
             if options == tasks then tasks:change(field, nil, value) else portal:change(field, value) end
         end)
-        return box
+        table.insert(section.filters, {box=box, options=options, field=field})
     end
 
     local function section(name)
@@ -85,7 +60,7 @@ function Settings.build(api, ids, view, controls, on, label)
         canvas.clickthrough = true
         local title = label(layer, name)
         title.rgba, title.font = 0xF2CC7BFF, titleFont
-        return {layer=layer, background=canvas, title=title}
+        return {layer=layer, background=canvas, title=title, filters={}}
     end
 
     -- Both panels share the same state and callbacks. The narrow sidebar
@@ -113,22 +88,21 @@ function Settings.build(api, ids, view, controls, on, label)
     Log.requestLoad()
     local gem = section("Grim Gem")
     local war = section("War's Portal Attunement")
-    gem.second = option(gem.layer, "Hide Locked Bosses", tasks, "hideLocked")
-    gem.third = option(gem.layer, 'Drop "The"', tasks, "dropThe")
-    war.second = option(war.layer, sidebar and "Hide already attuned" or "Hide Already Attuned Locations", portal, "hideAttuned")
-    war.third = option(war.layer, sidebar and "Hide locked" or "Hide Locked Locations", portal, "hideLocked")
+    local sections = {gem, war}
+    addFilter(gem, "Hide Locked Bosses", tasks, "hideLocked")
+    addFilter(gem, 'Drop "The"', tasks, "dropThe")
+    addFilter(war, sidebar and "Hide already attuned" or "Hide Already Attuned Locations", portal, "hideAttuned")
+    addFilter(war, sidebar and "Hide locked" or "Hide Locked Locations", portal, "hideLocked")
     local status = label(war.layer, sidebar and "Better Teleport UIs 1.1.0+? Untick War's Portal."
         or "Using Better Teleport UIs 1.1.0 or later? Untick Enable War's Portal UI Tweaks.")
     status.font, status.rgba = small, 0xD7C49FFF
     local manage = button(gem.layer, "Manage Boss List", function() view.pendingTask = "manage" end)
-    function view:closeManager()
-        if self.managerWindow then self.managerWindow:close() end
-    end
 
     local function drawSection(section, switch, x, y, w, h)
         local pad = sidebar and 3 or w >= 310 and 14 or 7
-        -- Leave an extra line for the compatibility note in narrow panels.
-        local rows = (sidebar and 4 or 5) + (section == war and 1 or 0)
+        -- Reserve the enable switch and footer plus a heading in the cog.
+        -- The portal compatibility note needs a second line on narrow panels.
+        local rows = #section.filters + (sidebar and 2 or 3) + (section == war and 1 or 0)
         local step = math.max(1,math.min(sidebar and 32 or 50, (h-8)//rows))
         local header = sidebar and 0 or math.min(46, step+1)
         local inner = w-2*pad
@@ -148,9 +122,10 @@ function Settings.build(api, ids, view, controls, on, label)
         -- The shared enable switches are direct children of the panel.
         switch:MoveToFront()
         place(switch,x+pad,y+header+2,inner,step)
-        place(section.second,pad,header+step+2,inner,step)
-        place(section.third,pad,header+2*step+2,inner,step)
-        local footer = header+3*step+3
+        for i, filter in ipairs(section.filters) do
+            place(filter.box,pad,header+i*step+2,inner,step)
+        end
+        local footer = header+(#section.filters+1)*step+3
         if section == gem then
             place(manage,pad,footer,math.min(190,inner),math.min(32,step-1))
         else
@@ -167,18 +142,15 @@ function Settings.build(api, ids, view, controls, on, label)
             self:closeManager()
             tab = action
         elseif action == "manage" then
-            controls.closeManagers()
-            ManagerWindow.open(api,ids,self,tasks,on,button,label,place)
-        elseif action == "done" then
-            self:closeManager()
+            self:openManager(snapshot)
+        elseif self.managerWindow then
+            self.managerWindow:update(snapshot)
         end
-        if self.managerWindow then self.managerWindow:update(snapshot,action) end
         local w, h = host.width, host.height
         panel.hidden = w <= 0 or h <= 0
         if panel.hidden then return end
-        local mode = tab
-        local resizing = self.width ~= w or self.height ~= h or self.layoutMode ~= mode
-        self.width, self.height, self.layoutMode = w,h,mode
+        local resizing = self.width ~= w or self.height ~= h or self.layoutMode ~= tab
+        self.width, self.height, self.layoutMode = w,h,tab
         local pad = sidebar and 3 or w >= 600 and 14 or 5
         local top = pad
         self.narrowChecks = sidebar and w < 206
@@ -199,14 +171,14 @@ function Settings.build(api, ids, view, controls, on, label)
                 if sidebar and i > 1 then x = x+10 end
                 place(item.node,x,top,width-2+(sidebar and (i==1 and 10 or i==3 and -10 or 0) or 0),24)
             end
-            local noGem, noWar = mode~="gem" and mode~="settings", mode~="portal" and mode~="settings"
+            local noGem, noWar = tab~="gem" and tab~="settings", tab~="portal" and tab~="settings"
             gem.layer.hidden, switches[1].hidden = noGem, noGem
             war.layer.hidden, switches[2].hidden = noWar, noWar
-            if mode=="log" and not logPanel then logPanel=LogPanel.new(api,ids,self,label,button,on,place) end
-            if logPanel then logPanel.layer.hidden = mode~="log" end
+            if tab=="log" and not logPanel then logPanel=LogPanel.new(api,ids,self,items,place) end
+            if logPanel then logPanel.layer.hidden = tab~="log" end
         end
         top = top+28
-        if mode=="log" then
+        if tab=="log" then
             logPanel.update(pad,top,w-2*pad,math.max(1,h-top-pad),action)
             return
         end
@@ -228,14 +200,13 @@ function Settings.build(api, ids, view, controls, on, label)
             -- when no HUD is available to host a separate floating window.
             if self.managerWindow then self.managerWindow.root:MoveToFront() end
         end
-        self.syncing = true
-        if gem.second.value ~= tasks.hideLocked then gem.second.value = tasks.hideLocked end
-        if gem.third.value ~= tasks.dropThe then gem.third.value = tasks.dropThe end
-        if war.second.value ~= portal.hideAttuned then war.second.value = portal.hideAttuned end
-        if war.third.value ~= portal.hideLocked then war.third.value = portal.hideLocked end
-        self.syncing = false
+        for _, section in ipairs(sections) do
+            for _, filter in ipairs(section.filters) do
+                items.setChecked(filter.box, filter.options[filter.field])
+            end
+        end
     end
-    on(panel,api.Hook.ONRESIZE,function() view.pendingTask = view.pendingTask or "layout" end)
+    items.on(panel,api.Hook.ONRESIZE,function() view.pendingTask = view.pendingTask or "layout" end)
     return view
 end
 

@@ -30,6 +30,8 @@ local function bounds(api, source, outer)
     return {x=x, y=y, width=viewport.width, height=viewport.height, layer=layer, viewport=viewport}
 end
 
+-- The client may replace a component between lookups. A failed read
+-- leaves the caller without a safe rectangle for direct selection.
 function Native.bounds(api, source, outer)
     local ok, result, reason = pcall(bounds, api, source, outer)
     if ok then return result, reason end
@@ -104,8 +106,7 @@ local function classify(source, types, node, entries)
     if not match then return nil, issue end
     local caption = node.content
     if type(caption) ~= "string" then return nil, "unreadable caption" end
-    caption = source.cleanCaption and source.cleanCaption(caption)
-        or caption:gsub("<[^>]*>", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    caption = source.cleanCaption(caption)
     if caption ~= "" and caption ~= match.name then return nil, "different caption" end
     return match
 end
@@ -316,6 +317,7 @@ local function verify(state)
     return true
 end
 
+-- A stale handle and a mismatched row both invalidate the entire click map.
 function Native.valid(state)
     local ok, valid = pcall(verify, state)
     return ok and valid

@@ -31,6 +31,8 @@ local function activeTask()
     return names[name] or name
 end
 
+-- One history instance survives picker openings. Resolve the current
+-- character when observing or recalling a task, since login can change.
 function Assignment.new(db)
     local self = {}
 

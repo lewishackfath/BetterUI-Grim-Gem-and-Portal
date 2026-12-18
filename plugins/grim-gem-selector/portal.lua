@@ -156,25 +156,55 @@ end
 
 local function component(api, id, parent, kind)
     local node = api.Interfaces:GetComponent(INTERFACE, id)
-    if not node or node.interfaceID ~= INTERFACE or node.staticID ~= id
-        or node.type ~= (kind or api.ComponentType.LAYER)
-        or node.isRestricted ~= false or node.visibleGlobal ~= true then return end
+    if not node then return nil, "missing" end
+    if node.interfaceID ~= INTERFACE or node.staticID ~= id
+        or node.type ~= (kind or api.ComponentType.LAYER) or node.isRestricted ~= false then return end
+    -- A loaded portal can stay in memory with its destination list hidden.
+    -- Check visibility before looking at the structure of a retiring layer.
+    if node.visibleGlobal ~= true then return nil, "hidden" end
     if parent and (not node.parent or node.parent.interfaceID ~= INTERFACE
         or node.parent.staticID ~= parent) then return end
     return node
 end
 
+-- Check parents before children. A hidden branch is not an open picker.
+-- A missing or incompatible component in a visible branch needs a diagnostic.
+local required = {
+    {0, nil, "root"}, {16, 0, "border"}, {2, 0, "content"},
+    {6, 2, "list"}, {13, 6, "scroll container"}, {14, 13, "scrolling layer"},
+    {3, 2, "prompt container"}, {5, 3, "prompt"},
+}
+
+local function frame(api)
+    local nodes = {}
+    for _, part in ipairs(required) do
+        local id, parent, name = table.unpack(part,1,3)
+        local node, state = component(api,id,parent,id == 5 and api.ComponentType.LABEL)
+        if not node then
+            if state == "hidden" or (id == 0 and state == "missing") then return end
+            return nil, string.format("Portal %s (%d) did not match.",name,id)
+        end
+        nodes[id] = node
+    end
+    local root, outer, header, viewport = nodes[0],nodes[2],nodes[16],nodes[14]
+    if outer.width < 320 or outer.height < 180 or outer.x < 0 or outer.y < 26 then
+        return nil, "Portal content size or position did not match."
+    end
+    if header.x ~= 0 or header.y ~= 0 or header.width ~= root.width
+        or outer.x + outer.width > header.width or outer.y + outer.height > header.height then
+        return nil, "Portal border did not fit the content."
+    end
+    if viewport.width <= 0 or viewport.height <= 0 then
+        return nil, "Portal scrolling layer has no visible area."
+    end
+    return nodes
+end
+
+-- Match the host order used by the Grim Gem reader so task_window can
+-- handle either dialog through the same content, border, viewport and root.
 function Portal.hosts(api)
-    local root, outer = component(api, 0), component(api, 2, 0)
-    local header, viewport = component(api, 16, 0), component(api, 14, 13)
-    if not root or not outer or not header or not viewport
-        or not component(api, 3, 2) or not component(api, 5, 3, api.ComponentType.LABEL)
-        or not component(api, 6, 2) or not component(api, 13, 6) then return end
-    if outer.width < 320 or outer.height < 180 or outer.x < 0 or outer.y < 26
-        or header.x ~= 0 or header.y ~= 0 or header.width ~= root.width
-        or outer.x + outer.width > header.width or outer.y + outer.height > header.height
-        or viewport.width <= 0 or viewport.height <= 0 then return end
-    return outer, header, viewport, root
+    local nodes = frame(api)
+    if nodes then return nodes[2],nodes[16],nodes[14],nodes[0] end
 end
 
 local function unavailable(status, reason)
@@ -182,6 +212,8 @@ local function unavailable(status, reason)
         reason = status == "changed" and reason or nil}
 end
 
+-- Portal labels can wrap. Turn a break into a space before removing tags
+-- so the same destination matches on both narrow and wide frames.
 function Portal.cleanCaption(text)
     return (text:gsub("<br>", " "):gsub("<[^>]*>", "")
         :gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", ""))
@@ -203,10 +235,9 @@ end
 -- recognised destinations. The final snapshot contains no native handles.
 local function inspect(api, list)
     if not api.Interfaces:GetInterface(INTERFACE) then return unavailable("closed") end
-    local root = api.Interfaces:GetComponent(INTERFACE, 0)
-    if not root or not root.visibleGlobal then return unavailable("closed") end
-    local _, _, viewport = Portal.hosts(api)
-    if not viewport then return unavailable("changed", "portal frame or scrolling layer unavailable") end
+    local nodes, reason = frame(api)
+    if not nodes then return unavailable(reason and "changed" or "closed", reason) end
+    local viewport = nodes[14]
 
     local visited, candidates, slots = 0, {}, {}
     local function scan(parent, x, y, prefix, depth)

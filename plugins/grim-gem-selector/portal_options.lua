@@ -1,8 +1,11 @@
 -- Store portal filters and ordering separately from task preferences.
+-- Model.filter applies the same visibility rules to Gallery and List.
 local Log = require("diagnostics")
 local PortalOptions = {}
 local key = "portalOptions.v1"
 
+-- Both filters start off. Only an explicit saved true hides a category,
+-- so older saves missing one of the flags keep those destinations visible.
 function PortalOptions.new(db)
     local self = {hideAttuned=false, hideLocked=false, revision=0}
     local ok, data = pcall(function() return db:GetStructuredData(key) end)
@@ -38,21 +41,6 @@ function PortalOptions.new(db)
         end
     end
     return self
-end
-
--- An attuned destination is unavailable for a different reason from a
--- locked destination. Keep it visible when only Hide Locked is ticked.
-function PortalOptions.filter(entries, options, locks)
-    if not options.hideAttuned and not options.hideLocked then return entries end
-    local visible = {}
-    for _, entry in ipairs(entries) do
-        local reason = entry.blocked or locks[entry.key]
-        local attuned = reason == "Already attuned"
-        if not reason or (attuned and not options.hideAttuned) or (not attuned and not options.hideLocked) then
-            visible[#visible+1] = entry
-        end
-    end
-    return visible
 end
 
 return PortalOptions

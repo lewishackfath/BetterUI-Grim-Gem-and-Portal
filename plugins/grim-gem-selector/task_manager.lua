@@ -24,49 +24,44 @@ function Manager.entries(snapshot, options, query)
     return Model.filter(entries, query, options, true)
 end
 
-function Manager.new(api, ids, body, on, options, turn)
-    local layer = api.Layer.new(body)
+-- Keep filters fixed and recycle the list checkboxes. The owning popup
+-- supplies the scroll handler and discards late events after close.
+function Manager.new(api, body, items, options, turn)
+    local place = items.place
+    local filters, layer = api.Layer.new(body), api.Layer.new(body)
+    filters.enabled, filters.clickthrough = true, false
     layer.enabled, layer.clickthrough = true, false
-    local self = {layer=layer, rows={}}
+    local self = {filters=filters, layer=layer, rows={}}
 
-    local function check(command, caption)
-        local box = api.Check.new(layer)
-        box.stylesheetID = ids.StyleSheet.CHECKBOX_DEFAULT_LEFT_ALIGNED or ids.StyleSheet.CHECKBOX_DEFAULT
-        box.alignment, box.buttonSize = api.CheckAlignMode.LEFT, 18
-        box.label, box.enabled, box.clickthrough = caption, true, false
-        local row = {box=box}
-        on(box, api.Hook.ONBUTTONPRESSED, function(sender, value)
-            if self.syncing or not self.open then return end
-            if value == nil and (type(sender) == "boolean" or type(sender) == "number") then value = sender end
-            if value == 0 or value == 1 then value = value == 1 end
-            if value ~= nil and type(value) ~= "boolean" then return end
+    local function check(parent, command, caption)
+        local row = {}
+        row.box = items.check(parent, caption, nil, function(value)
             -- A tick means visible. Only change Lua data during dispatch.
             -- Draw refreshes the widgets and Logic saves the preferences.
             options:change(command, row.entry, value)
         end)
-        on(box, api.Hook.ONSCROLLWHEEL, function(_, delta)
-            if delta ~= 0 and self.open then turn(delta > 0 and 1 or -1) end
+        items.on(row.box, api.Hook.ONSCROLLWHEEL, function(_, delta)
+            if delta ~= 0 then turn(delta > 0 and 1 or -1) end
         end)
         return row
     end
-    local locked, article = check("hideLocked", "Hide locked"), check("dropThe", "Drop 'The'")
-    local function place(node,x,y,w,h)
-        node:SetPos(x,y)
-        node:SetSize(w,h)
+    local locked = check(filters, "hideLocked", "Hide locked")
+    local article = check(filters, "dropThe", "Drop 'The'")
+
+    -- The two preferences stay above the divider when the boss list scrolls.
+    function self:filterLayout(w, stacked)
+        local half = w//2
+        place(locked.box,0,0,stacked and w or half,25)
+        place(article.box,stacked and 0 or half,stacked and 25 or 0,stacked and w or w-half,25)
     end
 
-    -- Both settings panels and the Gallery use this scrollable checklist.
-    -- Rows stay bound to their bosses as they scroll, including offscreen.
     function self:scrollLayout(w,h,count)
         local rowHeight = 27
-        local content = math.max(h,(count+1)*rowHeight)
+        local content = math.max(h,count*rowHeight)
         layer:SetScrollSize(w, content)
-        local half = w//2
-        place(locked.box,0,0,half,rowHeight)
-        place(article.box,half,0,w-half,rowHeight)
         for i=1,count do
-            self.rows[i] = self.rows[i] or check("visibility","")
-            place(self.rows[i].box,0,i*rowHeight,w,rowHeight)
+            self.rows[i] = self.rows[i] or check(layer,"visibility","")
+            place(self.rows[i].box,0,(i-1)*rowHeight,w,rowHeight)
         end
         return content
     end
@@ -74,17 +69,16 @@ function Manager.new(api, ids, body, on, options, turn)
     -- Reuse checkboxes after filtering. Clear the binding on spare rows and
     -- ignore any change callbacks raised by assigning the checkbox values.
     function self:paint(shown)
-        self.syncing = true
-        locked.box.value, article.box.value = options.hideLocked, options.dropThe
+        items.setChecked(locked.box, options.hideLocked)
+        items.setChecked(article.box, options.dropThe)
         for i,row in ipairs(self.rows) do
             local entry = shown[i]
             row.entry, row.box.hidden = entry, not entry
             if entry then
                 row.box.label = Model.displayName(entry, options)
-                row.box.value = not options.hidden[entry.name]
+                items.setChecked(row.box, not options.hidden[entry.name])
             end
         end
-        self.syncing = false
     end
     return self
 end

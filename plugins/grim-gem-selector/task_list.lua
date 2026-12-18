@@ -3,7 +3,6 @@
 local Model = require("model")
 local Sort = require("sort_order")
 local Native = require("native_rows")
-local PortalOptions = require("portal_options")
 local List = {}
 
 -- The caller first checks Model.sameTasks for matching keys and lengths.
@@ -16,9 +15,8 @@ function List.sameAvailability(before, after)
     return true
 end
 
--- Portal Attunement already reserves a prompt and a footer. Pick a Task
--- fills the frame, so inset just its scrolling clip. Rows keep their native
--- coordinates, scrollbar and click handlers. Save relative constraints too.
+-- Only undo dimensions that still belong to this opening. The game may
+-- have replaced or resized the viewport before the picker closes.
 function List.releaseInset(inset)
     if not inset then return end
     pcall(function()
@@ -30,6 +28,9 @@ function List.releaseInset(inset)
     end)
 end
 
+-- Portal Attunement already reserves a prompt and a footer. Pick a Task
+-- fills the frame, so inset just its scrolling clip. Rows keep their native
+-- coordinates, scrollbar and click handlers. Save relative constraints too.
 function List.inset(api, source, view)
     local p, s = view.position, view.size
     if not p or not s then return end
@@ -89,6 +90,7 @@ local function verify(state)
     return true
 end
 
+-- The standard list must give up its layout if any tracked part goes stale.
 function List.valid(state)
     local ok, valid = pcall(verify, state)
     return ok and valid
@@ -236,7 +238,6 @@ local function arrange(state, outer, snapshot, options)
     if not map then return false end
     state.area = map.area
     local ordered = Model.filter(snapshot.entries, state.query, options, false, map.locks)
-    if snapshot.portal then ordered = PortalOptions.filter(ordered,options,map.locks) end
     state.visible = #ordered
     local shown = {}
     for _, entry in ipairs(ordered) do shown[entry.key] = true end
@@ -270,8 +271,7 @@ local function arrange(state, outer, snapshot, options)
         local name = api.Interfaces:GetComponent(source.interfaceID,source.captionID,category,id)
         if not name or name.isRestricted ~= false or name.visibleGlobal ~= true
             or name.type ~= api.ComponentType.LABEL or name.x+dx ~= entry.x or name.y+dy ~= entry.y then return false end
-        local original = source.cleanCaption and source.cleanCaption(name.content)
-            or name.content:gsub("<[^>]*>", ""):match("^%s*(.-)%s*$")
+        local original = source.cleanCaption(name.content)
         if original ~= entry.name then return false end
         local label = plan(api, name, slot.x-dx, slot.y-dy, slot.width, slot.height)
         label.hide = i > state.visible

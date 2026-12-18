@@ -19,8 +19,8 @@ function Log.configure(db)
     Log.enabled = ok and saved == true
 end
 
--- The client supplies a monotonic logic tick, not a wall-clock timestamp.
--- Late reports can be compared with client uptime in the macOS crash log.
+-- A tick orders events within the running client. It cannot identify the
+-- wall-clock time of a crash or establish ordering across separate launches.
 function Log.setTick(value)
     if type(value) == "number" and value >= 0 then tick = value end
 end
@@ -64,10 +64,13 @@ local function write(level, code, message, detail)
     pending = true
 end
 
+-- Use a stable operation code for deduplication. The message is visible
+-- to players, while detail may contain a raw exception from the client.
 function Log.warn(code, message, detail)
     write("WARN", code, message, detail)
 end
 
+-- Recording a failure leaves recovery and UI teardown to the caller.
 function Log.error(code, message, detail)
     write("ERROR", code, message, detail)
 end
@@ -80,6 +83,8 @@ function Log.support(code, message)
     write("INFO", code, message)
 end
 
+-- Apply the opt-in immediately. Save the flag on the next flush so the
+-- checkbox callback never needs to open the database.
 function Log.setSupport(value)
     if value == nil then value = not Log.enabled end
     if value == Log.enabled then return end
@@ -87,12 +92,17 @@ function Log.setSupport(value)
     Log.support("support.enabled", "Recording window and row layout events.")
 end
 
--- A single-line snapshot fits a native input field. It contains only
--- the same bounded records shown in the log, never entry.detail.
-function Log.exportText()
+-- Storage and text export share the same bounded, public lines. Raw
+-- exception details stay in memory and never enter either representation.
+local function formattedLines(separator)
     local lines = {}
     for i, entry in ipairs(entries) do lines[i] = entry.line end
-    return table.concat(lines, " | ")
+    return table.concat(lines, separator)
+end
+
+-- The copy field accepts a single line. Storage keeps one record per line.
+function Log.exportText()
+    return formattedLines(" | ")
 end
 
 -- Panel callbacks queue database work for the next flush.
@@ -100,6 +110,8 @@ function Log.requestLoad()
     if not loaded then loadRequested = true end
 end
 
+-- A clear targets only diagnostic history. Flush skips the deletion if
+-- a new event is waiting to be saved on the same tick.
 function Log.requestClear()
     if #entries > 0 then clearRequested = true end
 end
@@ -110,6 +122,7 @@ function Log.entry(index)
     return entries[index], #entries
 end
 
+-- Distinguish in-memory history from a log the player can recover later.
 function Log.status()
     local scope = unavailable and "Session log" or "Local log"
     return scope .. " (" .. #entries .. "/" .. limit .. ")"
@@ -171,9 +184,7 @@ function Log.flush(db)
     if not pending then return end
     pending = false
     if not unavailable then
-        local lines = {}
-        for i, entry in ipairs(entries) do lines[i] = entry.line end
-        local ok, saved = pcall(function() return db:SetString(key, table.concat(lines, "\n")) end)
+        local ok, saved = pcall(function() return db:SetString(key, formattedLines("\n")) end)
         unavailable = not ok or not saved
     end
 end

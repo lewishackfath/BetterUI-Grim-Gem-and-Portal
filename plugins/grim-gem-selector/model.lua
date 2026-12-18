@@ -1,4 +1,6 @@
--- Pure sorting/filtering. No game objects, static boss catalogue, or actions.
+-- Gallery, List and Manage share these rules. Entries are snapshots of
+-- the original rows. Filtering must preserve their keys and native order
+-- in the source array so a display position never becomes a button ID.
 local Model = {}
 local Sort = require("sort_order")
 local Search = require("boss_search")
@@ -36,15 +38,23 @@ function Model.markMuted(entries, reason)
     end
 end
 
--- Sort a copy. Manage always includes hidden and locked names so that
--- even an empty selection can be recovered without resetting preferences.
+-- The reader can block a row before native_rows finds its button. Give
+-- that reason priority so Hide Locked never hides an attuned destination.
+local function visible(entry, options, locks)
+    if not options then return true end
+    if options.hidden and options.hidden[entry.name] then return false end
+    local reason = entry.blocked or (locks and locks[entry.key])
+    if reason == "Already attuned" then return not options.hideAttuned end
+    return not reason or not options.hideLocked
+end
+
+-- Manage bypasses visibility filters but still honours search and sort.
+-- This lets the player recover even when every boss has been hidden.
 function Model.filter(entries, query, options, managing, locks)
     local matches = Search.matcher(query)
     local result = {}
     for _, entry in ipairs(entries) do
-        local hidden = options and options.hidden and not managing and (options.hidden[entry.name]
-            or (options.hideLocked and (entry.blocked or (locks and locks[entry.key]))))
-        if not hidden and matches(entry) then
+        if (managing or visible(entry, options, locks)) and matches(entry) then
             result[#result + 1] = entry
         end
     end
@@ -74,6 +84,8 @@ function Model.eligibleIndices(shown, locks)
     return eligible
 end
 
+-- Return a position in the filtered results. Random Assignment highlights
+-- this card and leaves the final choice to the player.
 function Model.randomIndex(eligible)
     local count = #eligible
     if count == 0 then return end

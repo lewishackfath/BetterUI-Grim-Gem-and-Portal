@@ -2,6 +2,10 @@
 -- the sidebar and the settings cog. Both panels share preference state.
 -- Only RuneScape's own 2D controls handle a choice.
 -- No game actions, input emulation, HTTP, or chat access.
+--
+-- Follow one opening through reader.lua or portal.lua for the snapshot,
+-- task_window.lua for ownership, then view.lua (Gallery) or task_list.lua
+-- (List). Both routes rely on native_rows.lua to match and restore buttons.
 local Reader = require("reader")
 local Portal = require("portal")
 local View = require("view")
@@ -69,7 +73,7 @@ local function drawingAPI(api)
 end
 local drawing = drawingAPI(ui)
 local icons = Icons.new(rsprite, id)
-local assignment = Assignment and Assignment.new(PersistentDB)
+local assignment = Assignment.new(PersistentDB)
 local taskOptions = TaskOptions.new(PersistentDB)
 local portalOptions = PortalOptions.new(PersistentDB)
 local views = {}
@@ -101,7 +105,7 @@ local function refreshPickers(observe)
     for _, item in ipairs(pickers) do
         if item.enabled then
             local data = item.window.read()
-            if observe and item == gem and assignment then
+            if observe and item == gem then
                 assignment:observe(data.status == "closed" and not data.hidden)
             end
             if data.status == "closed" then
@@ -120,7 +124,6 @@ local function closePanel(name)
     local view = views[name]
     views[name] = nil
     if not view then return end
-    view:closeManager()
     view:destroy()
     if view.changes then Frames.restore(view.changes) end
 end
@@ -136,7 +139,7 @@ local function refreshPanel(name, view, snapshot)
         return
     end
     view:syncSettings()
-    if name == "settings" and Frames and not view.measured and view.parent.width > 0 and view.parent.height > 0 then
+    if name == "settings" and not view.measured and view.parent.width > 0 and view.parent.height > 0 then
         view.measured = true
         view.changes = Frames.fit(ui, view.parent)
     end
@@ -159,18 +162,12 @@ end
 -- Never save, scan, resize or destroy controls while the client is
 -- dispatching a checkbox press. Only retain the final requested value.
 local function requestEnabled(item, enabled)
-    -- ONBUTTONPRESSED supplies integer current/previous values. Lua treats
-    -- zero as truthy, so convert explicitly. Also accept boolean clients.
-    if enabled == 0 or enabled == 1 then
-        enabled = enabled == 1
-    elseif enabled == nil then
+    if enabled == nil then
         -- A sender-only press toggles the last request, so two fast
         -- presses cancel without reading a native handle inside the hook.
         local previous = item.pending
         if previous == nil then previous = item.enabled end
         enabled = not previous
-    elseif type(enabled) ~= "boolean" then
-        return
     end
     item.pending = enabled
 end
@@ -179,7 +176,7 @@ local function applyEnabled(item, enabled)
     item.enabled = enabled
     if not enabled then
         item.window:shutdown()
-        if item == gem and assignment then assignment:observe(false) end
+        if item == gem then assignment:observe(false) end
     end
     local ok, saved = pcall(function() return PersistentDB:SetBool(item.key, enabled) end)
     if not ok or not saved then
@@ -194,11 +191,8 @@ local function openPanel(name, event)
             name = name, sidebar = name == "content",
             portalOptions = portalOptions,
             settings = pickers,
-            managerOptions = taskOptions,
+            taskOptions = taskOptions,
             setEnabled = requestEnabled,
-            closeManagers = function()
-                for _, other in pairs(views) do other:closeManager() end
-            end,
         }
         local view = View.new(drawing, id, event.component, nil, nil, controls)
         views[name] = view
@@ -222,6 +216,10 @@ end
 
 Event.ContentLayerReady.Subscribe("grim-gem-content", function(event) openPanel("content", event) end)
 Event.SettingsLayerReady.Subscribe("grim-gem-settings", function(event) openPanel("settings", event) end)
+
+local function pendingPanel(view)
+    return view and (view.pendingTask or (view.managerWindow and view.managerWindow.pending))
+end
 
 -- Draw checks live controls every frame. Logic handles pending preferences,
 -- refreshes both panels every ten ticks or after a change, then saves logs.
@@ -252,8 +250,8 @@ Event.Logic.Subscribe("grim-gem-refresh", function(event)
     if elapsed >= 10 then
         elapsed = 0
         refreshPanels(true)
-    elseif changed or portalOptions.dirty or taskOptions.dirty or (views.settings and views.settings.pendingTask)
-        or (views.content and views.content.pendingTask) then
+    elseif changed or portalOptions.dirty or taskOptions.dirty or pendingPanel(views.settings)
+        or pendingPanel(views.content) then
         refreshPanels()
     end
     taskOptions:flush()

@@ -11,6 +11,8 @@ local LOCKED_ALPHA = 0.4
 -- Limit the model's exposure only during this locked portrait.
 local LOCKED_EXPOSURE = { ["Gregorovic"] = 0.001 }
 
+-- Both pickers reuse resolved artwork data. Native models and sprites
+-- stay on the individual tile so closing a window releases its handles.
 function Icons.new(library, ids)
     return { library = library, ids = ids, models = {}, cache = {}, resolve = Icons.resolve, paint = Icons.paint }
 end

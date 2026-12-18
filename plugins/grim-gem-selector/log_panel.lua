@@ -3,13 +3,15 @@
 local Log = require("diagnostics")
 local Panel = {}
 
-function Panel.new(api, ids, view, label, button, on, place)
+-- Created on the first visit to the Log tab. Keep navigation and the
+-- export selection local to this panel, even if both panels are open.
+function Panel.new(api, ids, view, items, place)
     local layer = api.Layer.new(view.panel)
     layer.enabled, layer.clickthrough, layer.hidden = true, false, true
     local page, copying, field = 1, false, nil
     local fieldWidth
     local function caption(colour)
-        local node = label(layer, "")
+        local node = items.label(layer, "")
         node.font = ids.Font.MUSEO_SANS_13PT_REGULAR
         node.rgba = colour or 0xF1E4C9FF
         return node
@@ -17,31 +19,26 @@ function Panel.new(api, ids, view, label, button, on, place)
     local status, position = caption(0xECC76DFF), caption(0xECC76DFF)
     local level, code, detail = caption(), caption(), caption()
     local function control(text, action)
-        return button(layer, text, function() view.pendingTask = action end)
+        return items.button(layer, text, function() view.pendingTask = action end)
     end
     local newer, older = control("Newer","newer"), control("Older","older")
     local clear, export = control("Clear log","clear"), control("Export text","export")
-    local support = api.Check.new(layer)
-    support.stylesheetID = ids.StyleSheet.CHECKBOX_DEFAULT_LEFT_ALIGNED or ids.StyleSheet.CHECKBOX_DEFAULT
-    support.alignment, support.buttonSize = api.CheckAlignMode.LEFT, 18
-    support.label, support.value = "Support logging", Log.enabled
-    support.enabled, support.clickthrough = true, false
-    on(support, api.Hook.ONBUTTONPRESSED, function(sender,value)
-        if view.syncing then return end
-        if value == nil and (type(sender) == "number" or type(sender) == "boolean") then value = sender end
-        if value == 0 or value == 1 then value = value == 1 end
-        if value ~= nil and type(value) ~= "boolean" then return end
+    local support = items.check(layer, "Support logging", Log.enabled, function(value)
         Log.setSupport(value)
         view.pendingTask = "support"
     end)
-    -- Each panel owns its current entry and copy field. Refreshing one panel
-    -- must leave text being selected in the other panel alone.
+    -- Consume one queued action before laying out the current record.
     local function update(x,y,w,h,action)
         place(layer,x,y,w,h)
         if action == "log" then page, copying = 1, false end
         if action == "older" then page = page+1 end
         if action == "newer" then page = page-1 end
-        if action == "clear" then Log.requestClear() end
+        if action == "clear" then
+            Log.requestClear()
+            -- The database flush runs after panel refresh. Show its result
+            -- on the next tick instead of displaying the old warning.
+            view.pendingTask = "refresh"
+        end
         local _, count = Log.entry(1)
         page = math.max(1, math.min(count,page))
         local entry = Log.entry(page)
@@ -67,9 +64,7 @@ function Panel.new(api, ids, view, label, button, on, place)
             place(field,0,47,w,26)
             fieldWidth = w
         end
-        view.syncing = true
-        if support.value ~= Log.enabled then support.value = Log.enabled end
-        view.syncing = false
+        items.setChecked(support, Log.enabled)
         local wide = w >= 400
         local bottom = math.min(h,230)
         local row = bottom - (wide and 26 or 52)

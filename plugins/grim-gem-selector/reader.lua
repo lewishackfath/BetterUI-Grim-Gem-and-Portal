@@ -9,9 +9,11 @@ local Reader = {
     captionID = 1, controlID = 0, viewportID = 5,
 }
 
-local function clean(text)
+-- Compare the snapshot, the button and its visible label using the same
+-- spelling. Preserve internal spaces because they are part of the task name.
+function Reader.cleanCaption(text)
     assert(type(text) == "string", "Missing native label text")
-    return text:gsub("<[^>]*>", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    return (text:gsub("<[^>]*>", ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
 local function hasParent(component, staticID)
@@ -81,7 +83,7 @@ local function inspect(api, list)
         or not hasParent(content, 5) or not hasParent(viewport, 4) or not hasParent(title, 7) then
         return changed("Task list layers have changed.")
     end
-    if clean(title.content):lower() ~= "pick a task" then return changed("Task title did not match.") end
+    if Reader.cleanCaption(title.content):lower() ~= "pick a task" then return changed("Task title did not match.") end
 
     local entries, seenIDs, seenNames, occupied = {}, {}, {}, {}
     local layout, firstX, rightX, rowWidth, offset
@@ -106,7 +108,7 @@ local function inspect(api, list)
         if child.visibleGlobal ~= true and not (part and part.hidden and child.hidden) then return end
         local content = child.content
         if part and part.renamed and content == part.caption then content = part.original end
-        local name = clean(content)
+        local name = Reader.cleanCaption(content)
         if name == "" then return end
         local dynamicID, x, y = child.dynamicID, child.x, child.y
         local w, h = child.width, child.height
@@ -162,8 +164,9 @@ local function inspect(api, list)
     return { status = "ready", entries = entries, layout = layout }
 end
 
+-- A stale handle invalidates the entire snapshot. Never expose the subset
+-- collected before a close or rebuild interrupted the scan.
 function Reader.read(api, list)
-    -- An unloaded or stale native handle invalidates the entire snapshot.
     local ok, snapshot = pcall(inspect, api, list)
     if not ok then return { status = "unreadable", entries = {}, mismatch = tostring(snapshot) } end
     return snapshot

@@ -196,6 +196,9 @@ local function loadView(db, key)
     return {standard = ok and type(value) == "table" and value.standard == true}
 end
 
+-- The source supplies dialog-specific IDs, host checks and a snapshot
+-- reader. Exactly one option set belongs to each window. Only the Grim
+-- Gem receives assignment history and offers the previous-task shortcut.
 function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOptions, portalOptions)
     local self = {}
     -- A failure suspends mounting until close. A repeated mismatch produces
@@ -334,6 +337,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOpt
         if status == "hidden" then
             if not active.suspended then
                 active.suspended = true
+                if active.view then active.view:closeManager(true) end
                 Frames.restore(active.changes, true)
                 active.changes = nil
                 pendingIssue, listOnly = nil, false
@@ -515,6 +519,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOpt
 
     local function fallbackList(state, outer, header)
         if state.view then
+            state.view:closeManager()
             state.view:release()
             state.view.panel.hidden = true
         end
@@ -577,6 +582,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOpt
                 end
             end
             view.pendingTask,view.pendingOffset = nil,nil
+            view:closeManager()
             view:release()
             view.panel.hidden = true
             Frames.restore(state.changes)
@@ -623,7 +629,7 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOpt
         })
         state.view = view
         if old then
-            view.query, view.managing = old.query, old.managing
+            view.query = old.query
             view.search.content = old.query
         end
         view:update(snapshot)
@@ -759,10 +765,15 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOpt
     function self:update(snapshot)
         local ok, issue, reason, detail = pcall(refresh, snapshot)
         if not ok then fail(issue); return end
-        -- Native rows and frames can load on different draws. Only warn
-        -- if the same mismatch survives two periodic checks.
+        -- Report a mismatch once after two consecutive checks. Clearing
+        -- the log does not start a new incident. Recovery or closing does.
         local signature = reason or issue
-        if issue and signature == pendingIssue then
+        if not issue then
+            pendingIssue = nil
+        elseif not pendingIssue or signature ~= pendingIssue.signature then
+            pendingIssue = {signature=signature}
+        elseif not pendingIssue.reported then
+            pendingIssue.reported = true
             if issue == "layout" then
                 Log.warn(source.viewKey .. ".layout",
                     reason or "Unrecognised list layout. Waiting for the original rows.", detail)
@@ -770,7 +781,6 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOpt
                 Log.warn(source.viewKey .. ".frame", "Frame did not match. Keeping the standard list.")
             end
         end
-        pendingIssue = signature
     end
 
     -- Check a fixed number of handles to detect a new opening or rebuild.
@@ -808,6 +818,14 @@ function TaskWindow.new(api, ids, source, icons, pretty, db, assignment, taskOpt
             -- reset the offset and change which cards are visible.
             local view = active.view
             if view.pendingTask then view:applyTaskAction() end
+            local popup = view.managerWindow
+            if popup then
+                -- Search and scrolling queue work on the popup. Checkboxes
+                -- change the shared revision directly. Refresh both views
+                -- here and leave native selection detached until close.
+                if popup.pending or popup.revision ~= preferences.revision then refresh(readSource()) end
+                return
+            end
             if view.pendingOffset then view:applyScroll() end
             if view.appliedRevision ~= preferences.revision then view:update(readSource()) end
             return

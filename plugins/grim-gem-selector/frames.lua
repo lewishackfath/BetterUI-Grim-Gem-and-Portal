@@ -51,6 +51,8 @@ local function resize(changes, node, width, height, dialogClip)
     end
 end
 
+-- Undo edits in reverse order. A detached dialog can leave its shared
+-- modal alive, so check ownership before touching any of its handles.
 function Frames.restore(changes, detached)
     if not changes then return end
     -- Unsubscribe before restoring, including when the eye reveals the list.

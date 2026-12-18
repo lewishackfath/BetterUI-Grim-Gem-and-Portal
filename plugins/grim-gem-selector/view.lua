@@ -1,10 +1,9 @@
 -- The sidebar and Hub cog share the panel lifecycle with the two pickers.
 -- Only an open picker builds a Gallery and attaches native row controls.
 local Settings = require("settings")
-local PortalOptions = require("portal_options")
 local Model = require("model")
 local Sort = require("sort_order")
-local Manager = require("task_manager")
+local ManagerWindow = require("manager_window")
 local Native = require("native_rows")
 local Log = require("diagnostics")
 local View = {}
@@ -170,8 +169,11 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         panel:SetSize(0, 0, 1, 1)
     end
 
-    local function on(item, hook, fn)
+    local function on(item, hook, fn, popup)
         item:Subscribe(hook, "grim-gem", function(...)
+            -- Ignore callbacks from a closed popup and clicks on the Gallery
+            -- underneath an open popup. Settings tabs can still dismiss it.
+            if (popup or controls.overlay) and self.managerWindow ~= popup then return end
             if self.failed or self.disposed or (controls.live and not controls.live()) then return end
             local ok, err = pcall(fn, ...)
             if not ok then
@@ -198,8 +200,63 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         return item
     end
 
+    -- Bind every control to the panel or popup that created it. The same
+    -- subscription guard covers recycled rows, late events and closed windows.
+    local function widgets(popup)
+        local items = {label=label, place=place}
+        local syncing = false
+        function items.on(item, hook, handler)
+            on(item, hook, handler, popup)
+        end
+
+        function items.button(parent, caption, action)
+            local node = api.Button.new(parent)
+            node.stylesheetID = ids.StyleSheet.BUTTON_DEFAULT
+            node.label, node.enabled, node.clickthrough = caption, true, false
+            items.on(node, hooks.ONBUTTONPRESSED, action)
+            return node
+        end
+
+        -- The client can report (sender, current, previous), the value
+        -- alone, or just a sender. Preserve nil for a toggle and convert
+        -- integer zero explicitly because it is truthy in Lua.
+        function items.check(parent, caption, initial, change)
+            local box = api.Check.new(parent)
+            box.stylesheetID = ids.StyleSheet.CHECKBOX_DEFAULT_LEFT_ALIGNED or ids.StyleSheet.CHECKBOX_DEFAULT
+            box.alignment, box.buttonSize = api.CheckAlignMode.LEFT, 18
+            box.label, box.enabled, box.clickthrough = caption, true, false
+            if initial ~= nil then box.value = initial end
+            items.on(box, hooks.ONBUTTONPRESSED, function(sender, value)
+                if syncing then return end
+                if value == nil and (type(sender) == "boolean" or type(sender) == "number") then value = sender end
+                if value == 0 or value == 1 then value = value == 1 end
+                if value == nil or type(value) == "boolean" then change(value) end
+            end)
+            return box
+        end
+
+        -- A programmatic change can fire the same hook as a user press.
+        function items.setChecked(box, value)
+            if box.value == value then return end
+            syncing = true
+            box.value = value
+            syncing = false
+        end
+        return items
+    end
+
+    function self:openManager(snapshot)
+        local popup = ManagerWindow.open(api, ids, self, controls.taskOptions, widgets)
+        popup:update(snapshot)
+    end
+
+    function self:closeManager(detached)
+        if self.managerWindow then self.managerWindow:close(detached) end
+    end
+
     function self:destroy(detached, panelRetired)
         self.disposed = true
+        self:closeManager(detached or panelRetired)
         if detached or panelRetired then
             -- A discarded overlay can leave the native rows in place.
             -- Restore only surviving row identities, never the old panel.
@@ -211,8 +268,8 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         pcall(function() panel:Destroy() end)
     end
 
-    if controls.managerOptions then
-        return Settings.build(api, ids, self, controls, on, label)
+    if controls.settings then
+        return Settings.build(api, ids, self, controls, widgets())
     end
 
     -- A Gallery always belongs to a live picker. Start with input blocked
@@ -220,7 +277,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
     local options = controls.taskOptions
     local preferences = options or controls.portalOptions
     self.query, self.shown, self.slots, self.locks = "", {}, {}, {}
-    self.index, self.status, self.managing = 1, "closed", false
+    self.index, self.status = 1, "closed"
     local body = api.Layer.new(panel)
     body:SetSize(0, 0, 1, 1)
     body.enabled, body.clickthrough = true, false
@@ -296,49 +353,30 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
 
     -- Task buttons enqueue only local intent. The window consumes it
     -- after native input dispatch, while the same overlay still owns the list.
-    local random, manage, manager, restore
+    local random, manage
     local function queue(command)
         self.pendingTask = {command=command, fingerprint=self.fingerprint}
     end
     local sort, syncOrder, pollOrder = Sort.dropdown(api, ids, body, preferences, function(choice)
-        if not self.disposed and not self.managing then queue(choice) end
+        if not self.disposed and not self.managerWindow then queue(choice) end
     end)
     if options then
         random = action("Random Assignment", function()
             if random.available then queue("random") end
         end)
         manage = action("Manage", function() queue("manage") end)
-        restore = action("Unhide all", function() queue("restore") end)
-        restore:hide(true)
     end
 
     local function toolbar(g, right)
-        local function button(item, width, visible, caption)
-            item:hide(not visible)
-            if not visible then return end
-            right = right - width
-            item.caption = caption
-            item:layout(right, g.searchY, width, g.searchH)
-            right = right - 5
+        if manage then
+            local width = g.inner >= 520 and 94 or 68
+            manage:layout(right-width, g.searchY, width, g.searchH)
+            right = right - width - 5
         end
-        local editing = self.managing
-        local wide = g.inner >= 520
-        if options then
-            button(manage, wide and 94 or 68, true, editing and "Done" or "Manage")
-            random:hide(editing)
-            restore:hide(not editing)
-            if editing then restore:layout(g.margin, g.footer, 88, g.button) end
-            if recall then recall:hide(editing) end
-        end
-        sort.hidden = editing
-        if not editing then
-            syncOrder()
-            local width = math.min(224, right - g.margin - 105)
-            right = right - width
-            place(sort, right, g.searchY, width, g.searchH)
-            right = right - 5
-        end
-        return right
+        syncOrder()
+        local width = math.min(224, right - g.margin - 105)
+        place(sort, right-width, g.searchY, width, g.searchH)
+        return right - width - 5
     end
 
     -- The game can receive a hover without the overlay receiving one.
@@ -365,7 +403,6 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         local entry, note = controls.assignment:find(snapshot)
         if entry and (entry.blocked or self.locks[entry.key]) then entry, note = nil, "Task locked" end
         if entry and options and options.hidden[entry.name] then entry, note = nil, "Task hidden" end
-        if self.managing then entry = nil end
         local previous, previousNote = self.lastTask, self.taskNote
         self.lastTask, self.taskNote = entry, note
         return previousNote ~= note or (previous and previous.key) ~= (entry and entry.key)
@@ -374,7 +411,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
 
     local function highlight(slot)
         if not slot.number then return end
-        local selected = not self.managing and slot.number == self.index
+        local selected = slot.number == self.index
         local skin = slot.blocked and skins.blocked or slot.hovered and skins.hover or (selected and self.preview and skins.preview)
             or (selected and skins.focus) or skins.idle
         slot.accent.hidden = slot.blocked ~= nil or not selected
@@ -424,7 +461,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         return false
     end
 
-    -- The wheel advances by one row of cards or two checkbox rows.
+    -- The wheel advances by one row of cards.
     -- The scroll thumb can stop partway through a row.
     -- Only queue offsets here. Native targets move together on Draw.
     local function scroll(y)
@@ -435,7 +472,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
 
     local function turn(direction)
         if not self.geometry then return end
-        local step = self.managing and 54 or self.geometry.size + self.geometry.gap
+        local step = self.geometry.size + self.geometry.gap
         scroll((self.pendingOffset or self.offset or 0) + direction * step)
     end
 
@@ -453,7 +490,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
     on(track,hooks.ONHOLD,seek)
     on(track,hooks.ONSCROLLWHEEL,wheel)
     on(background,hooks.ONSCROLLWHEEL,function(sender,delta)
-        if not self.direct and not self.managing then wheel(sender,delta) end
+        if not self.direct then wheel(sender,delta) end
     end)
 
     -- Clamp the offset after a filter or resize. The thumb represents the
@@ -494,7 +531,6 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
             slot.name.maxLines = 3
         end)
         interactive(slot.layer, function()
-            if self.managing then return end
             if self.direct or slot.blocked then return end
             if not slot.number or not current() then return end
             self.index = slot.number
@@ -621,7 +657,9 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
     local function enableRows(g, count, retries, state, reason, incomplete)
         self.rowRetries = nil
         if not self.direct then directNote.hidden = true end
-        if self.managing or (count == 0 and not self.lastTask)
+        -- Manage can repaint the cards and read locks, but the game's
+        -- buttons must stay in their original positions until it closes.
+        if self.managerWindow or (count == 0 and not self.lastTask)
             or self.preview or self.blocked then return end
         if state then
             local attached, err = Native.attach(state, self, recall)
@@ -687,7 +725,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         if request.fingerprint ~= self.fingerprint or not current() then return end
         local command = request.command
         if command == "random" then
-            if self.managing or not self:checkRows() then return end
+            if not self:checkRows() then return end
             local index = Model.randomIndex(self.eligible)
             if not index then return end
             self.index, self.suggestion = index, true
@@ -700,13 +738,13 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
             return
         end
         if command == "manage" then
-            self.managing = not self.managing
-        else
-            if self.managing then
-                if command ~= "restore" or not preferences:change(command) then return end
-            elseif not Sort.change(preferences, command) then return end
+            self.pendingOffset = nil
+            self:release()
+            self:openManager(self.snapshot)
+            return
         end
-        if command ~= "restore" then self.index, self.offset, self.pendingOffset = 1, 0, nil end
+        if not Sort.change(preferences, command) then return end
+        self.index, self.offset, self.pendingOffset = 1, 0, nil
         self.suggestion = nil
         self:release()
         refreshRecall(self.snapshot)
@@ -730,7 +768,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         self:release()
         if not self.geometry then return end
         local state, reason, incomplete
-        if not self.managing and not self.blocked and not keepPreview and self.status == "ready" then
+        if not self.blocked and not keepPreview and self.status == "ready" then
             state, reason, incomplete = Native.prepare(api, controls.source, self, self.snapshot)
             self.locks = state and state.locks or {}
             if refreshRecall(self.snapshot) then self:layout() end
@@ -738,55 +776,29 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         local g = self.geometry
         self.appliedRevision = preferences.revision
         -- Filter only after matching all controls, including unavailable
-        -- rows outside the viewport. Manage also needs hidden task names.
-        if self.managing then
-            self.shown = Manager.entries(self.snapshot, preferences, self.query)
-        elseif self.status == "ready" then
+        -- rows outside the viewport.
+        if self.status == "ready" then
             self.shown = Model.filter(self.snapshot.entries, self.query, preferences, false, self.locks)
-            if controls.portalOptions then
-                self.shown = PortalOptions.filter(self.shown, preferences, self.locks)
-            end
         end
         local count = #self.shown
         self.index = math.max(1, math.min(count, self.index))
-        local last
         local pitch = g.size + g.gap
-        if self.managing then
-            local height = g.footer - g.top - 3
-            local total = manager:scrollLayout(g.inner - 19, height, count)
-            scrollbar(g, height, total)
-            manager.layer:SetScrollPos(0, self.offset)
-            self.first, last = 1, count
-        else
-            -- Round the bottom edge up to include a partially visible row.
-            local rows = (count + g.columns - 1) // g.columns
-            scrollbar(g, g.room, rows * pitch - g.gap)
-            self.first = (self.offset // pitch) * g.columns + 1
-            local lastRow = (self.offset + g.room + pitch - 1) // pitch
-            last = math.min(count, lastRow * g.columns)
-            for i = 1, last - self.first + 1 do
-                self.slots[i] = self.slots[i] or newSlot()
-                positionSlot(self.slots[i], i, g)
-            end
+        -- Round the bottom edge up to include a partially visible row.
+        local rows = (count + g.columns - 1) // g.columns
+        scrollbar(g, g.room, rows * pitch - g.gap)
+        self.first = (self.offset // pitch) * g.columns + 1
+        local lastRow = (self.offset + g.room + pitch - 1) // pitch
+        local last = math.min(count, lastRow * g.columns)
+        for i = 1, last - self.first + 1 do
+            self.slots[i] = self.slots[i] or newSlot()
+            positionSlot(self.slots[i], i, g)
         end
         message.hidden = count > 0
         message.content = count == 0 and (messages[self.status] or messages.unreadable) or ""
-        if self.managing then
-            message.content = messages.ready
-        elseif controls.portalOptions and count == 0 and self.status == "ready" then
+        if controls.portalOptions and count == 0 and self.status == "ready" then
             message.content = "No matches. Check search or portal filters."
         elseif options and count == 0 and self.status == "ready" then
             message.content = "No matches. Check search or Manage."
-        end
-        if self.managing then
-            self.rowRetries, self.preview = nil, nil
-            locate:hide(true)
-            directNote.hidden = true
-            for _, slot in ipairs(self.slots) do
-                slot.layer.hidden, slot.number = true, nil
-            end
-            manager:paint(self.shown)
-            return
         end
         selectPreview(keepPreview)
         for i, slot in ipairs(self.slots) do
@@ -839,9 +851,7 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
             place(panel, self.x, self.y, w, h)
         end
         local taskName = self.lastTask and self.lastTask.name
-        if w == self.width and h == self.height and self.layoutTask == taskName
-            and self.layoutMode == self.managing then return false end
-        self.layoutMode = self.managing
+        if w == self.width and h == self.height and self.layoutTask == taskName then return false end
         self.layoutTask = taskName
         self.width, self.height = w, h
         -- Hosts can be zero-sized when their ready event first fires.
@@ -864,16 +874,6 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         place(search, searchX + edge, g.searchY + edge, searchW - edge * 2, g.searchH - edge * 2)
         search.text.font = regular
         place(message, m, g.top, g.inner, math.max(0, g.room))
-        if manager then
-            manager.open, manager.layer.hidden = self.managing, not self.managing
-        end
-        if self.managing then
-            manager = manager or Manager.new(api, ids, body, on, preferences, turn)
-            manager.open = true
-            place(manager.layer, m, g.top, g.inner - 19, g.footer - g.top - 3)
-            place(message, m, g.top+28, g.inner, math.max(1,g.footer-g.top-30))
-            return true
-        end
 
         -- Leave the remaining footer space for the preview action or status.
         local actionX = m
@@ -897,9 +897,12 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
     -- A resize or a new previous assignment only needs a fresh render.
     function self:update(snapshot, force)
         if snapshot.status == "closed" then return end
+        -- Apply pending changes (including Unhide all) before checking
+        -- the revision so the popup and Gallery agree on this draw.
+        if self.managerWindow then self.managerWindow:update(snapshot) end
         self.snapshot = snapshot
-        if not self.pendingTask and not self.managing then pollOrder() end
-        if self.appliedRevision ~= preferences.revision and not self.managing then
+        if not self.managerWindow and not self.pendingTask then pollOrder() end
+        if self.appliedRevision ~= preferences.revision then
             force = true
             if self.geometry then toolbar(self.geometry, self.width - self.geometry.margin) end
         end
@@ -907,15 +910,9 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
         local resized = self:layout()
         local fingerprint = Model.fingerprint(snapshot)
         local keep = self.preview ~= nil
-        -- Ticking a boss keeps the checklist at its current scroll position.
-        if self.managing and self.appliedRevision ~= preferences.revision
-            and not force and fingerprint == self.fingerprint then
-            self:render()
-            return
-        end
         if force or fingerprint ~= self.fingerprint then
             self.fingerprint, self.status = fingerprint, snapshot.status
-            search.emptyText = not self.managing and snapshot.portal and "Search for a Boss or Destination" or "Search for a Boss"
+            search.emptyText = snapshot.portal and "Search for a Boss or Destination" or "Search for a Boss"
             self.index, self.shown, self.suggestion, self.pendingTask = 1, {}, nil, nil
             self.offset, self.pendingOffset = 0, nil
             keep = false
@@ -937,8 +934,9 @@ local function build(api, ids, parent, readSource, panel, icons, controls)
     return self
 end
 
--- The settings panels supply managerOptions. A picker supplies its overlay,
--- reader, icons and one set of preferences. A failed build owns only its panel.
+-- Settings panels receive both pickers and their options. A live picker
+-- supplies its overlay, reader, icons and its own preferences. On failure
+-- destroy only the plugin layer created here, never its native parent.
 function View.new(api, ids, parent, readSource, icons, controls)
     local panel = api.Layer.new(controls.overlay or parent)
     local ok, result = pcall(build, api, ids, parent, readSource, panel, icons, controls)

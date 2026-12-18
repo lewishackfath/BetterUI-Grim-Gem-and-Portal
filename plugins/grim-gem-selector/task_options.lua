@@ -4,6 +4,8 @@ local Log = require("diagnostics")
 local TaskOptions = {}
 local key = "taskOptions.v1"
 
+-- Load only known flags and bounded names. Keep saved names outside the
+-- current catalogue so Manage can still unhide an older or renamed boss.
 function TaskOptions.new(db)
     local self = {hidden = {}, descending = false, hideLocked = false, dropThe = false, revision = 0}
     local ok, saved = pcall(function() return db:GetStructuredData(key) end)

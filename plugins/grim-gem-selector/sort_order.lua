@@ -42,6 +42,8 @@ function Sort.earlier(a,b,descending)
     return x < y
 end
 
+-- Return the one-based label index. Each order has two directions, with
+-- descending second. Only the dropdown uses zero-based client IDs.
 function Sort.current(options)
     return (options.chronological and 1 or 3) + (options.descending and 1 or 0)
 end
